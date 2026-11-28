@@ -1,106 +1,66 @@
 <div align="center">
 
-# Actify
+# Actify-rs
 
-[Русская версия README](README.ru.md)
+**A native Rust rewrite of Actify for Windows 10/11.**
 
-**Actify brings your music and media activity from almost any source to Discord Rich Presence.**
+[Русская версия](README.ru.md)
 
 <p>
   <img src="https://img.shields.io/badge/Windows-10%20%2F%2011-8b5cf6?style=for-the-badge&logo=windows&logoColor=white" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/Status-beta-c78de8?style=for-the-badge" alt="Beta">
+  <img src="https://img.shields.io/badge/Stack-Rust-c78de8?style=for-the-badge&logo=rust&logoColor=white" alt="Rust">
   <img src="https://img.shields.io/badge/License-MIT-5bbd8d?style=for-the-badge" alt="MIT License">
 </p>
 
 </div>
 
-## What is Actify?
+> **Fork notice**
+>
+> Actify-rs is an independent, from-scratch **Rust** reimplementation by **peshk0v**, based on the original [Actify](https://github.com/goshkow/Actify) by **goshkow**.
+> The original Electron/JavaScript codebase is kept in [`legacy-electron/`](legacy-electron/) for reference only and is no longer the shipping application.
+> The original copyright notice and the full MIT license text are preserved in [LICENSE](LICENSE).
 
-Actify helps you show music, video, and livestream activity in Discord from sources including Spotify, SoundCloud, YouTube Music, Twitch, Netflix, Disney+, Kinopoisk, Rutube, and media played in your browser.
+## Status
 
-It automatically detects what you are currently playing or watching and publishes the title, artist or channel, album, cover art, progress, and a link in Discord. It does not matter whether you use a desktop application or a browser: Actify will try to use the available track or video information from either source.
+Stage 0 — repository reorganization, legal attribution, and a complete reverse-engineering audit of the legacy application. The porting plan lives in [`ARCHITECTURE_AND_PORTING_PLAN.md`](ARCHITECTURE_AND_PORTING_PLAN.md).
 
-You are always in control of what gets shared. Enable only the platforms you want, hide specific activities, or add websites to a blocklist so their activity is never sent to Discord.
+## What Actify does
 
-## Features
+Actify publishes music, video, and livestream activity to Discord Rich Presence. It detects media from desktop players and browsers, then shows the title, artist or channel, album, artwork, playback progress, and a Listen/Watch link in Discord.
 
-- Music support for Yandex Music, Apple Music, SoundCloud, and YouTube Music.
-- Music support for VK Music, Amazon Music, Deezer, Tidal, and Sber Zvuk.
-- Spotify music activity.
-- Separate support for regular YouTube videos.
-- Separate support for VK Video.
-- Video activity from Rutube, Netflix, Disney+, and Kinopoisk.
-- Livestream activity from Twitch and Kick.
-- Browser media detection for supported websites and other browser activity.
-- Track and video title, artist or channel, album, artwork, duration, and playback progress.
-- Pause-aware status updates and timeline synchronization.
-- One-click Discord links: “Listen” for music and “Watch” for YouTube videos.
-- Per-platform enable/disable switches.
-- Activity and domain blocklists for more privacy and control.
-- Optional Actify support button in Discord activity.
-- System tray mode so synchronization continues after closing the window.
-- Optional startup with Windows.
-- Stable and beta update channels prepared for GitHub Releases.
-- Portable and installer builds with no Node.js or .NET installation required.
+The Rust rewrite keeps the same product goal while targeting a small native binary with low idle memory usage (< 30–50 MB) and no Electron or .NET runtime.
 
-Local files opened in ordinary desktop players are not published by default.
+## Repository layout
 
-## Getting started
+| Path | Purpose |
+| --- | --- |
+| `legacy-electron/` | Original Electron + React + .NET media bridge implementation, preserved for porting reference. |
+| `ARCHITECTURE_AND_PORTING_PLAN.md` | Reverse-engineering notes, platform parser rules, Windows integration details, crate selection, and staged implementation prompts. |
+| `LICENSE` | MIT license with the original `goshkow` copyright and the `peshk0v` fork notice. |
 
-1. Download the installer or portable ZIP archive from the Releases page.
-2. Install Actify, or extract the portable archive and run `Actify.exe`.
-3. Keep Discord Desktop running.
-4. Open the **Platforms** page and enable the sources you want to share.
-5. Start playing music or watching a video. Actify will update your Discord activity automatically.
+The Rust workspace (`Cargo.toml`, `src/`, `crates/`) will be added in Stage 1.
 
-For normal use, no additional configuration is required.
+## Attribution requirements
 
-## Settings
+This project must always make the following clear:
 
-Actify lets you configure:
+- The application is **Actify-rs**, a Rust rework by **peshk0v**.
+- It is based on the original **Actify** by **goshkow**.
+- The original project is distributed under the MIT license.
 
-- Which platforms are allowed to publish activity.
-- Whether Listen, Watch, and Actify buttons appear in Discord.
-- Whether paused tracks remain visible.
-- Specific activities that should be hidden.
-- Domains that should never be shared from the browser.
-- Tray behavior and startup with Windows.
-- Automatic update checks and beta update participation.
+These credits must appear in:
 
-## Installation files
+1. `README.md` / `README.ru.md`.
+2. The application's **About** window or tab.
+3. Build metadata in `Cargo.toml` (`authors`, `description`, `repository`, and a copyright/attribution field).
 
-Each beta release can include two independent packages:
+## Building
 
-- `Actify-<version>-x64-Setup.exe` — a guided Windows installer with an uninstaller, installation directory selection, shortcuts, and startup options.
-- `Actify-<version>-win-x64-portable.zip` — a self-contained portable version. Extract it and run `Actify.exe`.
-
-## Updates
-
-Actify is prepared to use GitHub Releases for updates. Once the project repository is configured in the application, Actify can check for stable releases, optionally include pre-releases, show release notes, and direct you to the appropriate download.
-
-## Building from source
-
-```powershell
-npm install
-npm run dist:beta
-```
-
-The build creates an NSIS installer, a standalone portable executable, and a portable ZIP archive in the `release` directory.
-
-## Requirements
-
-- Windows 10 or Windows 11.
-- Discord Desktop.
-- Internet access for artwork lookup, track links, and update checks.
-
-## Troubleshooting
-
-1. Make sure Discord Desktop is running.
-2. Check that the required platform is enabled in Actify.
-3. Make sure the website is not included in the blocked domains list.
-4. Restart Actify from the system tray.
-5. If the problem persists, open an issue with the relevant log details.
+The Rust build instructions will be added in Stage 1. The legacy Electron build is documented in [`legacy-electron/README.md`](legacy-electron/README.md) and is not used for releases.
 
 ## License
 
-Actify is distributed under the [MIT License](LICENSE).
+Distributed under the [MIT License](LICENSE).
+
+Copyright (c) 2026 goshkow (original Actify)  
+Copyright (c) 2026 peshk0v (Actify-rs fork)
