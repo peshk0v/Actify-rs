@@ -1,0 +1,47 @@
+[package]
+name = "actify-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+authors = ["peshk0v"]
+description = "Actify-rs — native Rust rework of Actify by goshkow"
+repository = "https://github.com/peshk0v/Actify-rs"
+license = "MIT"
+readme = "README.md"
+
+[package.metadata.actify]
+original-author = "goshkow"
+original-repository = "https://github.com/goshkow/Actify"
+fork-author = "peshk0v"
+attribution = "Actify-rs is a Rust rework of Actify by goshkow, distributed under the MIT License."
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+semver = "1"
+url = "2"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Pipes",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_WinRT",
+] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

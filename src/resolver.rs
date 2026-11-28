@@ -1,0 +1,496 @@
+use std::time::Instant;
+
+use tracing::debug;
+
+use crate::config::Config;
+use crate::consts::{PAUSED_AUTO_CLEAR, PRESENCE_MISSING_GRACE};
+use crate::model::{MediaSnapshot, Track};
+use crate::presence::payload::{ButtonPolicy, details_text_for, safe_activity_url};
+use crate::presence::rules::{blocked_reason, presence_signature};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Decision {
+    Publish,
+    Clear,
+    Hold,
+}
+
+#[derive(Debug, Clone)]
+pub struct Verdict {
+    pub track: Track,
+    pub signature: String,
+    pub details: String,
+    pub artwork: Option<String>,
+    pub url: Option<String>,
+    pub buttons: ButtonPolicy,
+}
+
+impl Verdict {
+    pub fn publishable_track(&self) -> Track {
+        let mut track = self.track.clone();
+        track.artwork_url = self.artwork.clone();
+        track.source_url = self.url.clone();
+        track
+    }
+}
+
+pub struct Resolver {
+    current: Option<Track>,
+    detected_at_ms: u64,
+    empty_since: Option<Instant>,
+    paused_since: Option<Instant>,
+}
+
+impl Default for Resolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Resolver {
+    pub fn new() -> Self {
+        Self {
+            current: None,
+            detected_at_ms: 0,
+            empty_since: None,
+            paused_since: None,
+        }
+    }
+
+    pub fn current(&self) -> Option<&Track> {
+        self.current.as_ref()
+    }
+
+    pub fn detected_at_ms(&self) -> u64 {
+        self.detected_at_ms
+    }
+
+    pub fn empty_since(&self) -> Option<Instant> {
+        self.empty_since
+    }
+
+    pub fn paused_since(&self) -> Option<Instant> {
+        self.paused_since
+    }
+
+    pub fn on_snapshot(
+        &mut self,
+        snapshot: &MediaSnapshot,
+        config: &Config,
+        now: Instant,
+        now_ms: u64,
+    ) -> Decision {
+        let Some(track) = snapshot.primary.clone() else {
+            return self.handle_empty(now);
+        };
+        self.empty_since = None;
+        if self.current.as_ref().map(|current| current.session_key.as_str())
+            != Some(track.session_key.as_str())
+        {
+            self.detected_at_ms = now_ms;
+            self.paused_since = None;
+            debug!(stage = "track.changed", title = %track.title, platform = track.platform.key());
+        }
+        if track.paused {
+            if self.paused_since.is_none() {
+                self.paused_since = Some(now);
+            }
+        } else {
+            self.paused_since = None;
+        }
+        self.current = Some(track);
+        self.evaluate(config, now)
+    }
+
+    pub fn on_tick(&mut self, config: &Config, now: Instant) -> Decision {
+        if let Some(since) = self.empty_since {
+            if now >= since + PRESENCE_MISSING_GRACE {
+                debug!(stage = "presence.grace_expired");
+                self.reset();
+                return Decision::Clear;
+            }
+            return Decision::Hold;
+        }
+        self.evaluate(config, now)
+    }
+
+    fn handle_empty(&mut self, now: Instant) -> Decision {
+        self.paused_since = None;
+        if self.current.is_none() {
+            return Decision::Hold;
+        }
+        match self.empty_since {
+            Some(since) if now >= since + PRESENCE_MISSING_GRACE => {
+                debug!(stage = "presence.grace_expired");
+                self.reset();
+                Decision::Clear
+            }
+            Some(_) => Decision::Hold,
+            None => {
+                debug!(stage = "presence.empty_grace_period");
+                self.empty_since = Some(now);
+                Decision::Hold
+            }
+        }
+    }
+
+    fn evaluate(&mut self, config: &Config, now: Instant) -> Decision {
+        let Some(track) = self.current.as_ref() else {
+            return Decision::Hold;
+        };
+        if track.paused {
+            if let Some(since) = self.paused_since {
+                if now >= since + PAUSED_AUTO_CLEAR {
+                    debug!(stage = "track.paused_expired", title = %track.title);
+                    self.reset();
+                    return Decision::Clear;
+                }
+            }
+        }
+        let enabled = config.is_platform_enabled(track.platform);
+        let hidden = config.is_hidden(track);
+        match blocked_reason(track, enabled, hidden, config.show_paused_track) {
+            Some(reason) => {
+                debug!(
+                    stage = "presence.blocked",
+                    reason,
+                    platform = track.platform.key()
+                );
+                Decision::Clear
+            }
+            None => Decision::Publish,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.current = None;
+        self.empty_since = None;
+        self.paused_since = None;
+    }
+
+    pub fn verdict(&self, config: &Config) -> Option<Verdict> {
+        let track = self.current.clone()?;
+        let details = details_text_for(&track);
+        let artwork = track.artwork_url.as_deref().and_then(safe_activity_url);
+        let url = track.source_url.as_deref().and_then(safe_activity_url);
+        let signature = presence_signature(&track, &details, artwork.as_deref(), url.as_deref());
+        let buttons = ButtonPolicy {
+            listen: config.show_listen_button,
+            watch: config.show_watch_button,
+            share_actify: config.share_actify,
+        };
+        Some(Verdict {
+            track,
+            signature,
+            details,
+            artwork,
+            url,
+            buttons,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use crate::platform::Platform;
+
+    fn track(platform: Platform, title: &str, paused: bool, duration_ms: u64) -> Track {
+        Track {
+            title: title.to_string(),
+            artist: "Artist".to_string(),
+            album: Some("Album".to_string()),
+            platform,
+            kind: platform.kind(),
+            source: "Spotify.exe".to_string(),
+            source_group: None,
+            session_key: format!("session-{title}"),
+            source_url: Some("https://open.spotify.com/track/1?utm_source=x".to_string()),
+            site: None,
+            source_context: None,
+            artwork_url: Some("https://i.scdn.co/image/x.jpg".to_string()),
+            position_ms: 0,
+            duration_ms,
+            paused,
+            foreground: false,
+            live: platform.is_live(),
+        }
+    }
+
+    fn snapshot(item: Track) -> MediaSnapshot {
+        MediaSnapshot {
+            tracks: vec![item.clone()],
+            primary: Some(item),
+            captured_at_ms: 0,
+            captured_at: Instant::now(),
+        }
+    }
+
+    fn empty_snapshot() -> MediaSnapshot {
+        MediaSnapshot::empty(Instant::now(), 0)
+    }
+
+    #[test]
+    fn playing_track_is_published_with_normalized_urls() {
+        let mut resolver = Resolver::new();
+        let config = Config::default();
+        let decision = resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", false, 1000)),
+            &config,
+            Instant::now(),
+            1,
+        );
+        assert_eq!(decision, Decision::Publish);
+        let verdict = resolver.verdict(&config).expect("verdict");
+        assert_eq!(verdict.details, "Song");
+        assert_eq!(verdict.url.as_deref(), Some("https://open.spotify.com/track/1"));
+        assert_eq!(verdict.artwork.as_deref(), Some("https://i.scdn.co/image/x.jpg"));
+        assert!(verdict.buttons.listen);
+        assert!(verdict.buttons.watch);
+        assert!(verdict.buttons.share_actify);
+        let publishable = verdict.publishable_track();
+        assert_eq!(
+            publishable.source_url.as_deref(),
+            Some("https://open.spotify.com/track/1")
+        );
+    }
+
+    #[test]
+    fn pause_is_cleared_by_default_and_shown_on_request() {
+        let config = Config::default();
+        let now = Instant::now();
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Song", true, 1000)),
+                &config,
+                now,
+                1
+            ),
+            Decision::Clear
+        );
+
+        let showing = Config {
+            show_paused_track: true,
+            ..Config::default()
+        };
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Song", true, 1000)),
+                &showing,
+                now,
+                1
+            ),
+            Decision::Publish
+        );
+    }
+
+    #[test]
+    fn disabled_platform_and_hidden_activity_are_cleared() {
+        let now = Instant::now();
+        let mut resolver = Resolver::new();
+        let mut config = Config::default();
+        config.set_platform_enabled(Platform::Spotify, false);
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Song", false, 1000)),
+                &config,
+                now,
+                1
+            ),
+            Decision::Clear
+        );
+
+        config.set_platform_enabled(Platform::Spotify, true);
+        config
+            .hidden_activities
+            .push("Spotify\u{0}Song\u{0}Artist".to_string());
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Song", false, 1000)),
+                &config,
+                now,
+                1
+            ),
+            Decision::Clear
+        );
+    }
+
+    #[test]
+    fn blocked_domain_is_cleared() {
+        let now = Instant::now();
+        let mut resolver = Resolver::new();
+        let config = Config {
+            blocked_domains: vec!["spotify.com".to_string()],
+            ..Config::default()
+        };
+        let mut item = track(Platform::Spotify, "Song", false, 1000);
+        item.site = Some("open.spotify.com".to_string());
+        assert_eq!(
+            resolver.on_snapshot(&snapshot(item), &config, now, 1),
+            Decision::Clear
+        );
+    }
+
+    #[test]
+    fn empty_snapshot_holds_for_grace_then_clears_on_tick() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", false, 1000)),
+            &config,
+            start,
+            1,
+        );
+        assert_eq!(
+            resolver.on_snapshot(&empty_snapshot(), &config, start + Duration::from_secs(1), 2),
+            Decision::Hold
+        );
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(29)),
+            Decision::Hold
+        );
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(31)),
+            Decision::Clear
+        );
+        assert!(resolver.current().is_none());
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(40)),
+            Decision::Hold
+        );
+    }
+
+    #[test]
+    fn empty_snapshot_without_current_track_is_ignored() {
+        let config = Config::default();
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(&empty_snapshot(), &config, Instant::now(), 1),
+            Decision::Hold
+        );
+        assert!(resolver.empty_since().is_none());
+    }
+
+    #[test]
+    fn paused_track_expires_after_sixty_seconds() {
+        let config = Config {
+            show_paused_track: true,
+            ..Config::default()
+        };
+        let start = Instant::now();
+        let item = track(Platform::Spotify, "Song", true, 1000);
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(&snapshot(item.clone()), &config, start, 1),
+            Decision::Publish
+        );
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(30)),
+            Decision::Publish
+        );
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(61)),
+            Decision::Clear
+        );
+        assert!(resolver.current().is_none());
+    }
+
+    #[test]
+    fn resuming_playback_resets_the_pause_timer() {
+        let config = Config {
+            show_paused_track: true,
+            ..Config::default()
+        };
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", true, 1000)),
+            &config,
+            start,
+            1,
+        );
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", false, 1000)),
+            &config,
+            start + Duration::from_secs(10),
+            2,
+        );
+        assert!(resolver.paused_since().is_none());
+        assert_eq!(
+            resolver.on_tick(&config, start + Duration::from_secs(90)),
+            Decision::Publish
+        );
+    }
+
+    #[test]
+    fn new_session_refreshes_detection_time() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "One", false, 1000)),
+            &config,
+            start,
+            100,
+        );
+        assert_eq!(resolver.detected_at_ms(), 100);
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Two", false, 1000)),
+                &config,
+                start + Duration::from_secs(5),
+                200
+            ),
+            Decision::Publish
+        );
+        assert_eq!(resolver.detected_at_ms(), 200);
+    }
+
+    #[test]
+    fn same_session_keeps_detection_time() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        let item = track(Platform::Spotify, "One", false, 1000);
+        resolver.on_snapshot(&snapshot(item.clone()), &config, start, 100);
+        let mut advanced = item;
+        advanced.position_ms = 5_000;
+        resolver.on_snapshot(&snapshot(advanced), &config, start + Duration::from_secs(5), 200);
+        assert_eq!(resolver.detected_at_ms(), 100);
+    }
+
+    #[test]
+    fn live_platform_without_duration_is_publishable() {
+        let config = Config::default();
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Twitch, "Stream", false, 0)),
+                &config,
+                Instant::now(),
+                1
+            ),
+            Decision::Publish
+        );
+    }
+
+    #[test]
+    fn track_without_progress_is_cleared() {
+        let config = Config::default();
+        let mut resolver = Resolver::new();
+        assert_eq!(
+            resolver.on_snapshot(
+                &snapshot(track(Platform::Spotify, "Song", false, 0)),
+                &config,
+                Instant::now(),
+                1
+            ),
+            Decision::Clear
+        );
+    }
+}
