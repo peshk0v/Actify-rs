@@ -102,6 +102,25 @@ pub fn now_unix_ms() -> u64 {
         .unwrap_or_default()
 }
 
+/// Публичный HTTP(S)-адрес с непустым хостом.
+pub fn is_http_url(value: &str) -> bool {
+    let value = value.trim();
+    if value.is_empty() || value.len() > 2048 {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    let rest = match lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    {
+        Some(rest) => rest,
+        None => return false,
+    };
+    let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    let host = host.rsplit('@').next().unwrap_or(host);
+    !host.is_empty() && !host.starts_with(':')
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,6 +161,16 @@ mod tests {
         assert!(with_duration.carries_media_progress());
         assert!(track(Platform::Twitch, "Stream").carries_media_progress());
         assert!(track(Platform::VsCode, "main.rs").carries_media_progress());
+    }
+
+    #[test]
+    fn http_urls_are_accepted_and_other_schemes_rejected() {
+        assert!(is_http_url("https://github.com/peshk0v/Actify-rs"));
+        assert!(is_http_url(" http://example.com/path?q=1 "));
+        assert!(!is_http_url("javascript:alert(1)"));
+        assert!(!is_http_url("file:///C:/actify.exe"));
+        assert!(!is_http_url("https://"));
+        assert!(!is_http_url(""));
     }
 
     #[test]

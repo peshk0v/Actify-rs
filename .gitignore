@@ -24,3 +24,7 @@ Thumbs.db
 .idea/
 .vscode/
 *.log
+
+# MultiTool project metadata
+.gigatool/
+

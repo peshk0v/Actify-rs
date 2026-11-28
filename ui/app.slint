@@ -1,0 +1,1751 @@
+import "../assets/fonts/Inter-Regular.ttf";
+import "../assets/fonts/Inter-SemiBold.ttf";
+import { ScrollView } from "std-widgets.slint";
+
+export struct PlatformRow {
+    key: string,
+    name: string,
+    status: string,
+    enabled: bool,
+    playing: bool,
+    home-url: string,
+    icon: image,
+}
+
+export global Theme {
+    in property <color> accent: #b47ad2;
+}
+
+export global Strings {
+    in property <string> app-name: "Actify-rs";
+    in property <string> nav-now: "Сейчас играет";
+    in property <string> nav-platforms: "Платформы";
+    in property <string> nav-settings: "Настройки";
+    in property <string> nav-about: "О программе";
+
+    in property <string> now-title: "Сейчас играет";
+    in property <string> nothing: "Сейчас ничего не играет";
+    in property <string> empty-hint: "";
+    in property <string> unknown-artist: "Неизвестный исполнитель";
+    in property <string> no-album: "Альбом не указан";
+    in property <string> paused: "На паузе";
+    in property <string> label-track: "ТРЕК";
+    in property <string> label-video: "ВИДЕО";
+    in property <string> label-media: "МЕДИА";
+    in property <string> label-development: "РАЗРАБОТКА";
+    in property <string> hide-activity: "Не показывать эту активность";
+
+    in property <string> preview-title: "Предпросмотр в Discord";
+    in property <string> preview-rich: "Rich Presence";
+    in property <string> listening-to: "Слушает";
+    in property <string> watching: "Смотрит";
+    in property <string> listening-now: "Сейчас слушает";
+    in property <string> watching-now: "Сейчас смотрит";
+    in property <string> listen: "Слушать";
+    in property <string> watch: "Смотреть";
+    in property <string> share: "Actify";
+
+    in property <string> platforms-title: "Платформы";
+    in property <string> platforms-hint: "Включайте только источники, которые должны публиковаться в Discord.";
+    in property <string> group-music: "МУЗЫКА";
+    in property <string> group-video: "ВИДЕО";
+    in property <string> group-streams: "ТРАНСЛЯЦИИ";
+    in property <string> group-development: "РАЗРАБОТКА";
+    in property <string> state-enabled: "Включена";
+    in property <string> state-disabled: "Выключена";
+    in property <string> state-playing: "Играет сейчас";
+    in property <string> state-paused: "На паузе";
+
+    in property <string> settings-title: "Настройки";
+    in property <string> settings-hint: "Настройки Actify и публикации медиа-активности.";
+    in property <string> update-title: "Обновления";
+    in property <string> update-source: "Проверка обновлений через GitHub";
+    in property <string> update-not-configured: "Источник обновлений ещё не настроен.";
+    in property <string> check-updates: "Проверить обновления";
+    in property <string> checking: "Проверяем…";
+    in property <string> installing: "Обновляем…";
+    in property <string> current-version: "Установлена актуальная версия";
+    in property <string> update-available: "Доступна версия";
+    in property <string> update-unavailable: "Не удалось проверить обновления";
+    in property <string> update-later: "Позже";
+    in property <string> update-open: "Скачать";
+    in property <string> close: "Закрыть";
+    in property <string> auto-updates: "Проверять обновления автоматически";
+    in property <string> auto-updates-hint: "Проверять новую версию при запуске Actify.";
+    in property <string> beta-updates: "Получать beta-версии";
+    in property <string> beta-updates-hint: "Стабильные версии также будут предлагаться.";
+    in property <string> language: "Язык интерфейса";
+    in property <string> russian: "Русский";
+    in property <string> english: "English";
+    in property <string> app-group: "ПРИЛОЖЕНИЕ";
+    in property <string> tray: "Оставлять в трее при закрытии";
+    in property <string> tray-hint: "Синхронизация с Discord продолжает работать после закрытия окна.";
+    in property <string> startup: "Запускать вместе с Windows";
+    in property <string> startup-hint: "Запускать Actify автоматически после входа в Windows.";
+    in property <string> startup-tray: "Запускать в трее";
+    in property <string> startup-tray-hint: "Запускать Actify в фоне без открытия окна. Работает вместе с автозапуском.";
+    in property <string> discord-group: "ИНТЕГРАЦИЯ С DISCORD";
+    in property <string> listen-button: "Кнопка «Слушать»";
+    in property <string> listen-hint: "Показывать ссылку на трек в Discord и предпросмотре.";
+    in property <string> watch-button: "Кнопка «Смотреть»";
+    in property <string> watch-hint: "Показывать ссылку на видео YouTube в Discord и предпросмотре.";
+    in property <string> share-actify: "Делиться Actify";
+    in property <string> share-hint: "Показывать дополнительную кнопку Actify в активности Discord.";
+    in property <string> paused-track: "Показывать трек на паузе";
+    in property <string> paused-hint: "Если выключено, активность исчезает из Discord при паузе.";
+    in property <string> blocked-title: "Исключения сайтов";
+    in property <string> blocked-hint: "Добавьте домены, активность с которых не нужно публиковать в Discord.";
+    in property <string> blocked-placeholder: "например, example.com";
+
+    in property <string> hide-question: "Не показывать активность?";
+    in property <string> hide-question-hint: "Actify перестанет публиковать текущую активность в Discord.";
+    in property <string> cancel: "Отмена";
+    in property <string> hide-track: "Скрыть этот трек";
+    in property <string> disable-browser: "Отключить браузер";
+    in property <string> exclude: "Исключить";
+
+    in property <string> toast-enabled: "Настройка включена";
+    in property <string> toast-disabled: "Настройка выключена";
+    in property <string> toast-save-error: "Не удалось изменить настройку";
+    in property <string> toast-hidden: "Активность больше не публикуется";
+
+    in property <string> discord-connected: "Discord подключён";
+    in property <string> discord-unavailable: "Discord недоступен";
+    in property <string> presence-active: "Rich Presence активен";
+    in property <string> waiting-discord: "Ожидание Discord";
+
+    in property <string> about-title: "О программе";
+    in property <string> about-tagline: "Нативная переработка Actify на Rust";
+    in property <string> about-fork-author: "Автор переработки: peshk0v";
+    in property <string> about-original-author: "Оригинальный Actify: goshkow";
+    in property <string> about-license: "Лицензия MIT";
+    in property <string> about-attribution: "Actify-rs is a Rust rework of Actify by goshkow, distributed under the MIT License.";
+    in property <string> about-open-fork: "Репозиторий Actify-rs";
+    in property <string> about-open-original: "Оригинальный Actify";
+    in property <string> about-open-license: "Текст лицензии MIT";
+    in property <string> about-tech: "Slint UI · Rust · без Electron, Node.js и .NET";
+}
+
+component Switch inherits Rectangle {
+    in property <bool> checked: false;
+    width: 30px;
+    height: 16px;
+    border-radius: 99px;
+    background: root.checked ? Theme.accent : #535b68;
+    animate background { duration: 140ms; }
+
+        Rectangle { height: 2px; }
+    Rectangle {
+        x: root.checked ? 16px : 2px;
+        width: 12px;
+        height: 12px;
+        border-radius: 99px;
+        background: root.checked ? #ffffff : #dfe2e6;
+        animate x { duration: 140ms; easing: ease-out; }
+    }
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> primary: false;
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.primary ? #6570f6 : #3c434e;
+    background: root.primary ? #5865f2 : #2a3039;
+
+    Text {
+        text: root.label;
+        color: #ffffff;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component LinkButton inherits Rectangle {
+    in property <string> label: "";
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: #3c434e;
+
+    Text {
+        text: root.label;
+        color: #d7dbe2;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component SmallButton inherits Rectangle {
+    in property <string> label: "";
+    in property <color> fill: #3a293c;
+    in property <color> label-color: #f2d9f2;
+    in property <color> stroke: #4b3a4d;
+    in property <bool> is-enabled: true;
+    callback clicked();
+    height: 30px;
+    border-radius: 8px;
+    border-width: 1px;
+    border-color: root.stroke;
+    background: root.fill;
+    opacity: root.is-enabled ? 1 : 0.55;
+
+    Text {
+        text: root.label;
+        color: root.label-color;
+        font-size: 10px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    TouchArea {
+        enabled: root.is-enabled;
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component NavGlyph inherits Rectangle {
+    in property <int> kind: 0;
+    width: 19px;
+    height: 19px;
+
+    VerticalLayout {
+        spacing: 0;
+
+        if root.kind == 0: VerticalLayout {
+            spacing: 0;
+            Rectangle { border-radius: 1px; background: #a7adb8; }
+            Rectangle { border-radius: 1px; background: #a7adb8; }
+            Rectangle { border-radius: 1px; background: #a7adb8; }
+            Rectangle { border-radius: 1px; background: #a7adb8; }
+            Rectangle { border-radius: 99px; background: #a7adb8; }
+        }
+        if root.kind == 1: VerticalLayout {
+            spacing: 0;
+            Rectangle { background: #a7adb8; }
+            Rectangle { background: #a7adb8; }
+            Rectangle { background: #a7adb8; }
+            Rectangle { border-radius: 99px; background: #a7adb8; }
+            Rectangle { border-radius: 99px; background: #a7adb8; }
+        }
+        if root.kind == 2: VerticalLayout {
+            spacing: 0;
+            Rectangle { background: #a7adb8; }
+            Rectangle { border-radius: 2px; background: #a7adb8; }
+            Rectangle { background: #a7adb8; }
+            Rectangle { border-radius: 2px; background: #a7adb8; }
+        }
+        if root.kind == 3: VerticalLayout {
+            spacing: 0;
+            Rectangle { border-radius: 99px; border-width: 2px; border-color: #a7adb8; }
+            Rectangle { border-radius: 99px; background: #a7adb8; }
+            Rectangle { border-radius: 1px; background: #a7adb8; }
+        }
+    }
+}
+
+component NavItem inherits Rectangle {
+    in property <string> label: "";
+    in property <int> glyph: 0;
+    in property <bool> active: false;
+    callback clicked();
+    height: 38px;
+    border-radius: 9px;
+    background: root.active ? #272c35 : (hover.has-hover ? #1c2027 : transparent);
+
+    Rectangle {
+        visible: root.active;
+        width: 3px;
+        height: 100%;
+        background: Theme.accent;
+        border-radius: 2px;
+    }
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 11px;
+
+        NavGlyph { kind: root.glyph; }
+        Text {
+            text: root.label;
+            color: root.active ? #ffffff : #a7adb8;
+            font-size: 12px;
+            font-weight: 600;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+
+    hover := TouchArea {
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component IconTile inherits Rectangle {
+    in property <image> source-image;
+    in property <bool> is-available: false;
+    in property <length> tile-size: 168px;
+    in property <length> corner: 13px;
+    in property <length> glyph-size: 56px;
+    width: root.tile-size;
+    height: root.tile-size;
+    border-radius: root.corner;
+    background: #252a32;
+    clip: true;
+
+    if root.is-available: Image {
+        source: root.source-image;
+        image-fit: cover;
+    }
+    if !root.is-available: Text {
+        text: "♪";
+        color: #6f7783;
+        font-size: root.glyph-size;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+component TrackProgress inherits Rectangle {
+    in property <int> progress: 0;
+    in property <int> duration: 0;
+    in property <string> left-label: "";
+    in property <string> right-label: "";
+    height: root.duration > 0 ? 24px : 0px;
+
+    Rectangle {
+        width: 100%;
+        height: 4px;
+        border-radius: 99px;
+        background: #353b46;
+        clip: true;
+
+        Rectangle {
+            width: parent.width * Math.min(1, root.progress / Math.max(1, root.duration));
+            height: 100%;
+            border-radius: 99px;
+            background: #f2f3f5;
+            animate width { duration: 200ms; easing: linear; }
+        }
+    }
+        Rectangle { height: 9px; }
+    Text {
+        width: 100%;
+        text: root.left-label;
+        color: #7b838f;
+        font-size: 9px;
+        horizontal-alignment: left;
+    }
+        Rectangle { height: 9px; }
+    Text {
+        width: 100%;
+        text: root.right-label;
+        color: #7b838f;
+        font-size: 9px;
+        horizontal-alignment: right;
+    }
+}
+
+component PlatformRowView inherits Rectangle {
+    in property <PlatformRow> item;
+    callback toggled();
+    callback opened();
+    height: 58px;
+    background: hover.has-hover ? #1d2129 : #171a20;
+    opacity: root.item.enabled ? 1 : 0.52;
+
+    hover := TouchArea { }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+
+        TouchArea {
+            width: 38px;
+            height: 38px;
+            clicked => { root.toggled(); }
+            mouse-cursor: pointer;
+            Switch { x: 4px; y: 11px; checked: root.item.enabled; }
+        }
+        Image {
+            width: 29px;
+            height: 29px;
+            source: root.item.icon;
+            image-fit: contain;
+        }
+        VerticalLayout {
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.item.name;
+                color: #f2f3f5;
+                font-size: 12px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.item.status;
+                color: root.item.playing ? #58d47f : #858d99;
+                font-size: 9px;
+                overflow: elide;
+            }
+        }
+        if root.item.home-url != "": Rectangle {
+            width: 29px;
+            height: 29px;
+            border-radius: 7px;
+            background: open-hit.has-hover ? #2c323c : transparent;
+
+            Text {
+                text: "↗";
+                font-size: 14px;
+                color: open-hit.has-hover ? #ffffff : #89919d;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            open-hit := TouchArea {
+                clicked => { root.opened(); }
+                mouse-cursor: pointer;
+            }
+        }
+    }
+
+        Rectangle { height: parent.height - 1px; }
+    Rectangle {
+        width: 100%;
+        height: 1px;
+        background: #2b3039;
+    }
+}
+
+component PlatformGroup inherits Rectangle {
+    in property <string> title: "";
+    in property <[PlatformRow]> rows;
+    in property <bool> with-title: true;
+    callback toggle(string, bool);
+    callback open(string);
+    height: (root.with-title ? 26px : 0px) + root.rows.length * 58px;
+    border-radius: 11px;
+    border-width: 1px;
+    border-color: #303640;
+    background: #171a20;
+    clip: true;
+
+    VerticalLayout {
+        spacing: 0;
+        if root.with-title: Text {
+            text: root.title;
+            color: #aeb4bf;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            height: 26px;
+            vertical-alignment: bottom;
+        }
+        for entry in root.rows: PlatformRowView {
+            item: entry;
+            toggled => { root.toggle(entry.key, !entry.enabled); }
+            opened => { root.open(entry.home-url); }
+        }
+    }
+}
+
+component SwitchCard inherits Rectangle {
+    in property <string> title: "";
+    in property <string> hint: "";
+    in property <bool> checked: false;
+    in property <bool> is-enabled: true;
+    callback clicked();
+    height: 58px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: hover.has-hover && root.is-enabled ? #454d59 : #303640;
+    background: hover.has-hover && root.is-enabled ? #1c2027 : #171a20;
+    opacity: root.is-enabled ? 1 : 0.48;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+        Switch { checked: root.checked; }
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.title;
+                color: #f2f3f5;
+                font-size: 11px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.hint;
+                color: #858d99;
+                font-size: 10px;
+                overflow: elide;
+            }
+        }
+    }
+
+    hover := TouchArea {
+        enabled: root.is-enabled;
+        clicked => { root.clicked(); }
+        mouse-cursor: pointer;
+    }
+}
+
+component LanguageCard inherits Rectangle {
+    in property <string> language: "ru";
+    callback picked(string);
+    height: 58px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #303640;
+    background: #171a20;
+
+    HorizontalLayout {
+        padding: 14px;
+        spacing: 12px;
+        VerticalLayout {
+            spacing: 4px;
+            horizontal-stretch: 1;
+            Text {
+                text: Strings.language;
+                color: #f2f3f5;
+                font-size: 11px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.language == "ru" ? Strings.russian : Strings.english;
+                color: #858d99;
+                font-size: 10px;
+            }
+        }
+        Rectangle {
+            width: 64px;
+            height: 26px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: root.language == "ru" ? Theme.accent : #3b424d;
+            background: root.language == "ru" ? #2b2333 : #252a33;
+            Text {
+                text: "RU";
+                color: root.language == "ru" ? #f2e8f4 : #aab1bc;
+                font-size: 10px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                clicked => { root.picked("ru"); }
+                mouse-cursor: pointer;
+            }
+        }
+        Rectangle {
+            width: 64px;
+            height: 26px;
+            border-radius: 7px;
+            border-width: 1px;
+            border-color: root.language == "en" ? Theme.accent : #3b424d;
+            background: root.language == "en" ? #2b2333 : #252a33;
+            Text {
+                text: "EN";
+                color: root.language == "en" ? #f2e8f4 : #aab1bc;
+                font-size: 10px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                clicked => { root.picked("en"); }
+                mouse-cursor: pointer;
+            }
+        }
+    }
+}
+
+component BlocklistCard inherits Rectangle {
+    in-out property <string> draft: "";
+    in property <[string]> domains: [];
+    callback add(string);
+    callback remove(string);
+    height: root.domains.length > 0 ? 158px : 124px;
+    border-radius: 10px;
+    border-width: 1px;
+    border-color: #303640;
+    background: #171a20;
+
+    VerticalLayout {
+        padding: 14px;
+        spacing: 10px;
+        Text {
+            text: Strings.blocked-title;
+            color: #f2f3f5;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        Text {
+            text: Strings.blocked-hint;
+            color: #858d99;
+            font-size: 10px;
+            wrap: word-wrap;
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            height: 34px;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 8px;
+                border-width: 1px;
+                border-color: #363d48;
+                background: #111419;
+                TextInput {
+                    x: 10px;
+                    width: parent.width - 20px;
+                    height: 100%;
+                    text <=> root.draft;
+                    color: #eef0f3;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                    single-line: true;
+                    accepted => {
+                        root.add(root.draft);
+                        root.draft = "";
+                    }
+                }
+            }
+            Rectangle {
+                width: 34px;
+                border-radius: 8px;
+                background: add-hit.has-hover ? #c58fdd : Theme.accent;
+                Text {
+                    text: "+";
+                    color: #ffffff;
+                    font-size: 18px;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                }
+                add-hit := TouchArea {
+                    clicked => {
+                        root.add(root.draft);
+                        root.draft = "";
+                    }
+                    mouse-cursor: pointer;
+                }
+            }
+        }
+        if root.domains.length > 0: Rectangle {
+            height: 24px;
+            clip: true;
+            HorizontalLayout {
+                spacing: 6px;
+                for domain in root.domains: Rectangle {
+                    width: label.preferred-width + 30px;
+                    height: 24px;
+                    border-radius: 7px;
+                    border-width: 1px;
+                    border-color: #383e49;
+                    background: #111419;
+                    label := Text {
+                        x: 7px;
+                        height: 100%;
+                        text: domain;
+                        color: #bdc3cd;
+                        font-size: 9px;
+                        vertical-alignment: center;
+                    }
+                        Rectangle { height: 5px; }
+                    Rectangle {
+                        x: parent.width - 21px;
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 4px;
+                        background: remove-hit.has-hover ? #2c323c : transparent;
+                        Text {
+                            text: "×";
+                            color: remove-hit.has-hover ? #ffffff : #8f97a4;
+                            font-size: 11px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        remove-hit := TouchArea {
+                            clicked => { root.remove(domain); }
+                            mouse-cursor: pointer;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DiscordCards inherits Rectangle {
+    in property <image> art;
+    in property <bool> art-available: false;
+    in property <string> title;
+    in property <string> artist;
+    in property <string> album-line;
+    in property <string> platform;
+    in property <string> url;
+    in property <int> progress: 0;
+    in property <int> duration: 0;
+    in property <string> progress-label: "";
+    in property <string> duration-label: "";
+    in property <bool> show-action: false;
+    in property <bool> show-share: false;
+    in property <string> action-label: "";
+    in property <string> verb: "";
+    in property <string> compact-eyebrow: "";
+    callback open-url(string);
+    height: 244px;
+
+    VerticalLayout {
+        spacing: 0;
+        Text {
+            text: Strings.preview-title;
+            color: #f2f3f5;
+            font-size: 14px;
+            font-weight: 600;
+        }
+            Rectangle { height: 2px; }
+        Text {
+            text: Strings.preview-rich;
+            color: #78808d;
+            font-size: 8px;
+            letter-spacing: 1px;
+        }
+        HorizontalLayout {
+            spacing: 14px;
+            height: 216px;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 100%;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: #3a414c;
+                background: #181b21;
+                clip: true;
+                VerticalLayout {
+                    padding: 13px;
+                    spacing: 9px;
+                    Text {
+                        text: root.verb + " " + root.platform;
+                        color: #c7cbd2;
+                        font-size: 9px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 12px;
+                        IconTile {
+                            tile-size: 72px;
+                            corner: 12px;
+                            glyph-size: 30px;
+                            source-image: root.art;
+                            is-available: root.art-available;
+                        }
+                        VerticalLayout {
+                            spacing: 2px;
+                            vertical-stretch: 1;
+                            Text {
+                                text: root.title;
+                                color: #f2f3f5;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.artist;
+                                color: #d3d7de;
+                                font-size: 10px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.album-line;
+                                color: #a0a6b0;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    TrackProgress {
+                        width: 100%;
+                        progress: root.progress;
+                        duration: root.duration;
+                        left-label: root.progress-label;
+                        right-label: root.duration-label;
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 100%;
+                border-radius: 11px;
+                border-width: 1px;
+                border-color: #3a414c;
+                background: #181b21;
+                clip: true;
+                VerticalLayout {
+                    padding: 13px;
+                    spacing: 9px;
+                    Text {
+                        text: root.compact-eyebrow;
+                        color: #c7cbd2;
+                        font-size: 11px;
+                        font-weight: 600;
+                        overflow: elide;
+                    }
+                    HorizontalLayout {
+                        spacing: 11px;
+                        IconTile {
+                            tile-size: 50px;
+                            corner: 6px;
+                            glyph-size: 22px;
+                            source-image: root.art;
+                            is-available: root.art-available;
+                        }
+                        VerticalLayout {
+                            spacing: 3px;
+                            vertical-stretch: 1;
+                            Text {
+                                text: root.platform;
+                                color: #f2f3f5;
+                                font-size: 12px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.title;
+                                color: #a0a6b0;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.artist;
+                                color: #a0a6b0;
+                                font-size: 10px;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    if root.show-action: ActionButton {
+                        width: 100%;
+                        primary: true;
+                        label: root.action-label;
+                        clicked => { root.open-url(root.url); }
+                    }
+                    if root.show-share: ActionButton {
+                        width: 100%;
+                        label: Strings.share;
+                        clicked => { root.open-url("https://github.com/goshkow/Actify"); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component App inherits Window {
+    title: Strings.app-name;
+    no-frame: true;
+    width: 774px;
+    height: 472px;
+    background: #0b0d11;
+    default-font-family: "Inter";
+    default-font-size: 12px;
+    default-font-weight: 400;
+
+    in-out property <int> active-screen: 0;
+    in-out property <string> domain-draft: "";
+    in-out property <image> app-logo;
+
+    in property <bool> has-track: false;
+    in property <string> track-title: "";
+    in property <string> track-artist: "";
+    in property <string> track-album: "";
+    in property <string> track-media-type: "";
+    in property <string> track-platform: "";
+    in-out property <bool> track-paused: false;
+    in property <string> track-site: "";
+    in property <bool> track-is-video: false;
+    in property <bool> track-is-browser: false;
+    in-out property <image> track-icon;
+    in-out property <image> artwork;
+    in-out property <bool> artwork-available: false;
+    in property <int> progress-ms: 0;
+    in property <int> duration-ms: 0;
+    in property <string> progress-label: "0:00";
+    in property <string> duration-label: "0:00";
+    in property <string> album-line: "";
+    in property <string> track-url: "";
+    in property <string> track-verb: "";
+    in property <string> compact-eyebrow: "";
+
+    in property <bool> discord-connected: false;
+    in property <string> discord-title: "";
+    in property <string> discord-hint: "";
+
+    in property <bool> pref-listen: true;
+    in property <bool> pref-watch: true;
+    in property <bool> pref-share: true;
+    in property <bool> pref-paused: false;
+    in property <bool> pref-tray: true;
+    in property <bool> pref-startup: false;
+    in property <bool> pref-startup-tray: false;
+    in property <bool> pref-auto-updates: true;
+    in property <bool> pref-beta: false;
+    in property <string> language: "ru";
+
+    in property <string> app-version: "";
+    in property <string> update-version: "";
+    in property <bool> update-source-configured: false;
+    in-out property <bool> checking-updates: false;
+    in-out property <bool> applying-update: false;
+    in-out property <bool> update-modal-open: false;
+    in property <int> update-status: 0;
+    in property <string> update-latest: "";
+    in property <string> update-notes: "";
+
+    in property <[PlatformRow]> platforms-browser: [];
+    in property <[PlatformRow]> platforms-music: [];
+    in property <[PlatformRow]> platforms-video: [];
+    in property <[PlatformRow]> platforms-streams: [];
+    in property <[PlatformRow]> platforms-development: [];
+    in property <[string]> blocked-domains: [];
+
+    in-out property <bool> hide-modal-open: false;
+    in-out property <bool> toast-visible: false;
+    in property <string> toast-text: "";
+
+    callback nav-changed(int);
+    callback quit-requested();
+    callback minimize-window();
+    callback close-window();
+    callback toggle-platform(string, bool);
+    callback set-preference(string);
+    callback set-language(string);
+    callback hide-activity(string);
+    callback add-domain(string);
+    callback remove-domain(string);
+    callback open-url(string);
+    callback check-updates();
+    callback apply-update();
+    callback close-update-modal();
+
+    Rectangle {
+        border-radius: 14px;
+        border-width: 1px;
+        border-color: #2b3038;
+        background: #101216;
+        clip: true;
+
+        VerticalLayout {
+            spacing: 0;
+
+            Rectangle {
+                height: 46px;
+                background: #121419;
+
+                WindowMoveArea {
+                    x: 0;
+                    width: parent.width - 74px;
+                    height: 100%;
+                }
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 14px;
+                    spacing: 4px;
+
+                    Image {
+                        width: 30px;
+                        height: 30px;
+                        source: root.app-logo;
+                        image-fit: contain;
+                    }
+                    Text {
+                        text: Strings.app-name;
+                        color: #f3f4f6;
+                        font-size: 15px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+
+                    Rectangle {
+                        width: 29px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: min-hit.has-hover ? #292e36 : transparent;
+                        Text {
+                            text: "−";
+                            color: min-hit.has-hover ? #ffffff : #a3a9b4;
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        min-hit := TouchArea {
+                            clicked => { root.minimize-window(); }
+                            mouse-cursor: pointer;
+                        }
+                    }
+                    Rectangle {
+                        width: 29px;
+                        height: 24px;
+                        border-radius: 6px;
+                        background: close-hit.has-hover ? #c64d55 : transparent;
+                        Text {
+                            text: "×";
+                            color: close-hit.has-hover ? #ffffff : #a3a9b4;
+                            font-size: 18px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        close-hit := TouchArea {
+                            clicked => { root.close-window(); }
+                            mouse-cursor: pointer;
+                        }
+                    }
+                }
+
+                    Rectangle { height: parent.height - 1px; }
+                Rectangle {
+                    width: 100%;
+                    height: 1px;
+                    background: #282d35;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 0;
+
+                Rectangle {
+                    width: 176px;
+                    background: #111318;
+
+                    VerticalLayout {
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 15px;
+                        padding-bottom: 13px;
+                        spacing: 5px;
+
+                        NavItem {
+                            label: Strings.nav-now;
+                            glyph: 0;
+                            active: root.active-screen == 0;
+                            clicked => { root.nav-changed(0); }
+                        }
+                        NavItem {
+                            label: Strings.nav-platforms;
+                            glyph: 1;
+                            active: root.active-screen == 1;
+                            clicked => { root.nav-changed(1); }
+                        }
+                        NavItem {
+                            label: Strings.nav-settings;
+                            glyph: 2;
+                            active: root.active-screen == 2;
+                            clicked => { root.nav-changed(2); }
+                        }
+                        NavItem {
+                            label: Strings.nav-about;
+                            glyph: 3;
+                            active: root.active-screen == 3;
+                            clicked => { root.nav-changed(3); }
+                        }
+                        Rectangle { vertical-stretch: 1; }
+
+                        Rectangle {
+                            height: 56px;
+                            border-radius: 10px;
+                            border-width: 1px;
+                            border-color: #303640;
+                            background: #171a20;
+
+                            HorizontalLayout {
+                                padding: 9px;
+                                spacing: 8px;
+                                    Rectangle { height: 3px; }
+                                Rectangle {
+                                    width: 8px;
+                                    height: 8px;
+                                    border-radius: 99px;
+                                    background: root.discord-connected ? #58d47f : #707784;
+                                }
+                                VerticalLayout {
+                                    spacing: 4px;
+                                    horizontal-stretch: 1;
+                                    Text {
+                                        text: root.discord-title;
+                                        color: #f2f3f5;
+                                        font-size: 10px;
+                                        font-weight: 600;
+                                        overflow: elide;
+                                    }
+                                    Text {
+                                        text: root.discord-hint;
+                                        color: #858b96;
+                                        font-size: 9px;
+                                        overflow: elide;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        x: 175px;
+                        width: 1px;
+                        height: 100%;
+                        background: #282d35;
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    background: #111318;
+
+                    ScrollView {
+                        width: 100%;
+                        height: 100%;
+                        vertical-scrollbar-policy: as-needed;
+                        horizontal-scrollbar-policy: as-needed;
+                        content-width: self.width;
+                        content-height: inner.preferred-height;
+
+                        inner := VerticalLayout {
+                            width: 100%;
+                            padding-left: 25px;
+                            padding-right: 25px;
+                            spacing: 0;
+
+                            Text {
+                                text: root.active-screen == 0 ? Strings.now-title
+                                    : root.active-screen == 1 ? Strings.platforms-title
+                                    : root.active-screen == 2 ? Strings.settings-title
+                                    : Strings.about-title;
+                                color: #f2f3f5;
+                                font-size: 25px;
+                                font-weight: 600;
+                                letter-spacing: -1px;
+                            }
+                            if root.active-screen == 1: Text {
+                                text: Strings.platforms-hint;
+                                color: #8d94a0;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            if root.active-screen == 2: Text {
+                                text: Strings.settings-hint;
+                                color: #8d94a0;
+                                font-size: 11px;
+                                wrap: word-wrap;
+                            }
+                            Rectangle { height: 23px; }
+
+                            if root.active-screen == 0: VerticalLayout {
+                                spacing: 0;
+                                if root.has-track: VerticalLayout {
+                                    spacing: 0;
+                                    HorizontalLayout {
+                                        spacing: 19px;
+                                        height: 168px;
+                                        IconTile {
+                                            tile-size: 168px;
+                                            corner: 13px;
+                                            glyph-size: 56px;
+                                            source-image: root.artwork;
+                                            is-available: root.artwork-available;
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 0;
+                                            Text {
+                                                text: root.track-media-type;
+                                                color: #777f8b;
+                                                font-size: 8px;
+                                                font-weight: 600;
+                                                letter-spacing: 1px;
+                                            }
+                                            Text {
+                                                text: root.track-title;
+                                                color: #f2f3f5;
+                                                font-size: 25px;
+                                                font-weight: 600;
+                                                letter-spacing: -1px;
+                                                overflow: elide;
+                                            }
+                                            if !root.track-is-video: Text {
+                                                text: root.track-artist;
+                                                color: #a4aab4;
+                                                font-size: 13px;
+                                                overflow: elide;
+                                            }
+                                            if !root.track-is-video: Text {
+                                                text: root.album-line;
+                                                color: #737b87;
+                                                font-size: 10px;
+                                                overflow: elide;
+                                            }
+                                            Rectangle { height: 12px; }
+                                            HorizontalLayout {
+                                                height: 29px;
+                                                spacing: 8px;
+                                                Image {
+                                                    width: 29px;
+                                                    height: 29px;
+                                                    source: root.track-icon;
+                                                    image-fit: contain;
+                                                }
+                                                Text {
+                                                    text: root.track-platform;
+                                                    color: #d1d5db;
+                                                    font-size: 11px;
+                                                    vertical-alignment: center;
+                                                    overflow: elide;
+                                                    horizontal-stretch: 1;
+                                                }
+                                            }
+                                            TrackProgress {
+                                                width: 235px;
+                                                progress: root.progress-ms;
+                                                duration: root.duration-ms;
+                                                left-label: root.progress-label;
+                                                right-label: root.duration-label;
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 26px;
+                                        Text {
+                                            text: Strings.hide-activity;
+                                            color: hide-hit.has-hover ? #e4c4e9 : #9ca3af;
+                                            font-size: 10px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                        hide-hit := TouchArea {
+                                            width: 240px;
+                                            height: 100%;
+                                            clicked => { root.hide-modal-open = true; }
+                                            mouse-cursor: pointer;
+                                        }
+                                    }
+
+                                    Rectangle { height: 18px; }
+
+                                    DiscordCards {
+                                        art: root.artwork;
+                                        art-available: root.artwork-available;
+                                        title: root.track-title;
+                                        artist: root.track-artist;
+                                        album-line: root.album-line;
+                                        platform: root.track-platform;
+                                        url: root.track-url;
+                                        progress: root.progress-ms;
+                                        duration: root.duration-ms;
+                                        progress-label: root.progress-label;
+                                        duration-label: root.duration-label;
+                                        show-action: root.track-url != "" && (root.track-is-video ? root.pref-watch : root.pref-listen);
+                                        show-share: root.pref-share;
+                                        action-label: root.track-is-video ? Strings.watch : Strings.listen;
+                                        verb: root.track-verb;
+                                        compact-eyebrow: root.compact-eyebrow;
+                                        open-url(url) => { root.open-url(url); }
+                                    }
+                                }
+                                if !root.has-track: VerticalLayout {
+                                    spacing: 0;
+                                    height: 255px;
+                                    Rectangle {
+                                        width: 48px;
+                                        height: 48px;
+                                        border-radius: 15px;
+                                        border-width: 1px;
+                                        border-color: #353c47;
+                                        background: #1a1e25;
+                                        Text {
+                                            text: "♪";
+                                            color: #8d95a1;
+                                            font-size: 24px;
+                                            horizontal-alignment: center;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                        Rectangle { height: 16px; }
+                                    Text {
+                                        text: Strings.nothing;
+                                        color: #f2f3f5;
+                                        font-size: 20px;
+                                        font-weight: 600;
+                                    }
+                                        Rectangle { height: 7px; }
+                                    Text {
+                                        text: Strings.empty-hint;
+                                        color: #8b929d;
+                                        font-size: 11px;
+                                        width: 340px;
+                                        wrap: word-wrap;
+                                    }
+                                }
+                            }
+
+                            if root.active-screen == 1: VerticalLayout {
+                                spacing: 18px;
+                                PlatformGroup {
+                                    with-title: false;
+                                    rows: root.platforms-browser;
+                                    toggle(key, enabled) => { root.toggle-platform(key, enabled); }
+                                    open(url) => { root.open-url(url); }
+                                }
+                                PlatformGroup {
+                                    title: Strings.group-music;
+                                    rows: root.platforms-music;
+                                    toggle(key, enabled) => { root.toggle-platform(key, enabled); }
+                                    open(url) => { root.open-url(url); }
+                                }
+                                PlatformGroup {
+                                    title: Strings.group-video;
+                                    rows: root.platforms-video;
+                                    toggle(key, enabled) => { root.toggle-platform(key, enabled); }
+                                    open(url) => { root.open-url(url); }
+                                }
+                                PlatformGroup {
+                                    title: Strings.group-streams;
+                                    rows: root.platforms-streams;
+                                    toggle(key, enabled) => { root.toggle-platform(key, enabled); }
+                                    open(url) => { root.open-url(url); }
+                                }
+                                PlatformGroup {
+                                    title: Strings.group-development;
+                                    rows: root.platforms-development;
+                                    toggle(key, enabled) => { root.toggle-platform(key, enabled); }
+                                    open(url) => { root.open-url(url); }
+                                }
+                            }
+
+                            if root.active-screen == 2: VerticalLayout {
+                                spacing: 10px;
+
+                                Rectangle {
+                                    height: 58px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: #3b3545;
+                                    background: @linear-gradient(115deg, #1b1822 0%, #171a20 100%);
+                                    HorizontalLayout {
+                                        padding: 14px;
+                                        spacing: 12px;
+                                        VerticalLayout {
+                                            spacing: 4px;
+                                            horizontal-stretch: 1;
+                                            Text {
+                                                text: Strings.update-title + " · " + Strings.app-name + " " + root.update-version;
+                                                color: #f2f3f5;
+                                                font-size: 12px;
+                                                font-weight: 600;
+                                                overflow: elide;
+                                            }
+                                            Text {
+                                                text: root.update-source-configured ? Strings.update-source : Strings.update-not-configured;
+                                                color: #969da8;
+                                                font-size: 9px;
+                                                overflow: elide;
+                                            }
+                                        }
+                                        Rectangle {
+                                            width: 132px;
+                                            height: 30px;
+                                            border-radius: 8px;
+                                            border-width: 1px;
+                                            border-color: check-hit.has-hover ? #6b5578 : #554360;
+                                            background: check-hit.has-hover ? #3a2e46 : #30263a;
+                                            opacity: root.checking-updates ? 0.55 : 1;
+                                            Text {
+                                                text: root.checking-updates ? Strings.checking : Strings.check-updates;
+                                                color: #f2e8f4;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                            check-hit := TouchArea {
+                                                enabled: !root.checking-updates;
+                                                clicked => { root.check-updates(); }
+                                                mouse-cursor: pointer;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                SwitchCard {
+                                    title: Strings.auto-updates;
+                                    hint: Strings.auto-updates-hint;
+                                    checked: root.pref-auto-updates;
+                                    clicked => { root.set-preference("autoCheckUpdates"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.beta-updates;
+                                    hint: Strings.beta-updates-hint;
+                                    checked: root.pref-beta;
+                                    clicked => { root.set-preference("includeBetaUpdates"); }
+                                }
+                                LanguageCard {
+                                    language: root.language;
+                                    picked(code) => { root.set-language(code); }
+                                }
+
+                                Rectangle { height: 10px; }
+                                Text {
+                                    text: Strings.app-group;
+                                    color: #aeb4bf;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    letter-spacing: 1px;
+                                }
+                                SwitchCard {
+                                    title: Strings.tray;
+                                    hint: Strings.tray-hint;
+                                    checked: root.pref-tray;
+                                    clicked => { root.set-preference("minimizeToTray"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.startup;
+                                    hint: Strings.startup-hint;
+                                    checked: root.pref-startup;
+                                    clicked => { root.set-preference("launchAtStartup"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.startup-tray;
+                                    hint: Strings.startup-tray-hint;
+                                    checked: root.pref-startup-tray;
+                                    is-enabled: root.pref-startup;
+                                    clicked => { root.set-preference("launchInTrayAtStartup"); }
+                                }
+
+                                Rectangle { height: 10px; }
+                                Text {
+                                    text: Strings.discord-group;
+                                    color: #aeb4bf;
+                                    font-size: 11px;
+                                    font-weight: 600;
+                                    letter-spacing: 1px;
+                                }
+                                SwitchCard {
+                                    title: Strings.listen-button;
+                                    hint: Strings.listen-hint;
+                                    checked: root.pref-listen;
+                                    clicked => { root.set-preference("showListenButton"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.watch-button;
+                                    hint: Strings.watch-hint;
+                                    checked: root.pref-watch;
+                                    clicked => { root.set-preference("showWatchButton"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.share-actify;
+                                    hint: Strings.share-hint;
+                                    checked: root.pref-share;
+                                    clicked => { root.set-preference("shareActify"); }
+                                }
+                                SwitchCard {
+                                    title: Strings.paused-track;
+                                    hint: Strings.paused-hint;
+                                    checked: root.pref-paused;
+                                    clicked => { root.set-preference("showPausedTrack"); }
+                                }
+
+                                Rectangle { height: 10px; }
+                                BlocklistCard {
+                                    domains: root.blocked-domains;
+                                    draft <=> root.domain-draft;
+                                    add(value) => { root.add-domain(value); }
+                                    remove(value) => { root.remove-domain(value); }
+                                }
+                            }
+
+                            if root.active-screen == 3: VerticalLayout {
+                                spacing: 0;
+                                Image {
+                                    width: 72px;
+                                    height: 72px;
+                                    source: root.app-logo;
+                                    image-fit: contain;
+                                }
+                                    Rectangle { height: 14px; }
+                                Text {
+                                    text: Strings.app-name + " " + root.app-version;
+                                    color: #f2f3f5;
+                                    font-size: 22px;
+                                    font-weight: 600;
+                                }
+                                    Rectangle { height: 6px; }
+                                Text {
+                                    text: Strings.about-tagline;
+                                    color: #a4aab4;
+                                    font-size: 12px;
+                                }
+                                Rectangle { height: 18px; }
+                                Rectangle {
+                                    height: 140px;
+                                    border-radius: 10px;
+                                    border-width: 1px;
+                                    border-color: #303640;
+                                    background: #171a20;
+                                    VerticalLayout {
+                                        padding: 16px;
+                                        spacing: 6px;
+                                        Text {
+                                            text: Strings.about-fork-author;
+                                            color: #f2f3f5;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                        }
+                                        Text {
+                                            text: Strings.about-original-author;
+                                            color: #a4aab4;
+                                            font-size: 11px;
+                                        }
+                                        Text {
+                                            text: Strings.about-license;
+                                            color: #a4aab4;
+                                            font-size: 11px;
+                                        }
+                                            Rectangle { height: 6px; }
+                                        Text {
+                                            text: Strings.about-attribution;
+                                            color: #8d94a0;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+                                            Rectangle { height: 4px; }
+                                        Text {
+                                            text: Strings.about-tech;
+                                            color: #707885;
+                                            font-size: 10px;
+                                            wrap: word-wrap;
+                                        }
+                                    }
+                                }
+                                Rectangle { height: 14px; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    LinkButton {
+                                        width: 160px;
+                                        label: Strings.about-open-fork;
+                                        clicked => { root.open-url("https://github.com/peshk0v/Actify-rs"); }
+                                    }
+                                    LinkButton {
+                                        width: 150px;
+                                        label: Strings.about-open-original;
+                                        clicked => { root.open-url("https://github.com/goshkow/Actify"); }
+                                    }
+                                    LinkButton {
+                                        width: 140px;
+                                        label: Strings.about-open-license;
+                                        clicked => { root.open-url("https://opensource.org/license/mit"); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.hide-modal-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #080a0dcc;
+
+            TouchArea {
+                clicked => { root.hide-modal-open = false; }
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: 420px;
+                height: 196px;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: #414854;
+                background: #181b21;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 0;
+                    Text {
+                        text: Strings.hide-question;
+                        color: #f2f3f5;
+                        font-size: 17px;
+                        font-weight: 600;
+                    }
+                        Rectangle { height: 7px; }
+                    Text {
+                        text: Strings.hide-question-hint;
+                        color: #969eaa;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        SmallButton {
+                            width: 82px;
+                            label: Strings.cancel;
+                            fill: #252b34;
+                            label-color: #f2f3f5;
+                            stroke: #3b424d;
+                            clicked => { root.hide-modal-open = false; }
+                        }
+                        SmallButton {
+                            width: 128px;
+                            label: Strings.hide-track;
+                            clicked => {
+                                root.hide-modal-open = false;
+                                root.hide-activity("track");
+                            }
+                        }
+                        if root.track-is-browser: SmallButton {
+                            width: 132px;
+                            label: Strings.disable-browser;
+                            clicked => {
+                                root.hide-modal-open = false;
+                                root.hide-activity("platform");
+                            }
+                        }
+                        if root.track-site != "": SmallButton {
+                            horizontal-stretch: 1;
+                            label: Strings.exclude + " " + root.track-site;
+                            clicked => {
+                                root.hide-modal-open = false;
+                                root.hide-activity("site");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.update-modal-open: Rectangle {
+            width: 100%;
+            height: 100%;
+            background: #080a0dcc;
+
+            TouchArea {
+                clicked => { root.close-update-modal(); }
+            }
+
+            Rectangle {
+                x: (parent.width - self.width) / 2;
+                width: 380px;
+                height: 232px;
+                border-radius: 14px;
+                border-width: 1px;
+                border-color: #414854;
+                background: #181b21;
+
+                VerticalLayout {
+                    padding: 20px;
+                    spacing: 0;
+                    Text {
+                        text: root.update-status == 1
+                            ? Strings.update-available + " " + root.update-latest
+                            : root.update-status == 2
+                                ? Strings.current-version
+                                : Strings.update-unavailable;
+                        color: #f2f3f5;
+                        font-size: 17px;
+                        font-weight: 600;
+                        wrap: word-wrap;
+                    }
+                    if root.update-status == 1: Rectangle {
+                        height: 92px;
+                        border-radius: 8px;
+                        border-width: 1px;
+                        border-color: #323842;
+                        background: #111419;
+                            Rectangle { height: 8px; }
+                        Text {
+                            x: 10px;
+                            width: parent.width - 20px;
+                            height: parent.height - 16px;
+                            text: root.update-notes;
+                            color: #c6cad1;
+                            font-size: 10px;
+                            wrap: word-wrap;
+                            overflow: elide;
+                        }
+                    }
+                    Rectangle { vertical-stretch: 1; }
+                    HorizontalLayout {
+                        spacing: 7px;
+                        SmallButton {
+                            width: 82px;
+                            label: root.update-status == 1 ? Strings.update-later : Strings.close;
+                            fill: #252b34;
+                            label-color: #f2f3f5;
+                            stroke: #3b424d;
+                            clicked => { root.close-update-modal(); }
+                        }
+                        if root.update-status == 1: SmallButton {
+                            width: 96px;
+                            label: root.applying-update ? Strings.installing : Strings.update-open;
+                            is-enabled: !root.applying-update;
+                            clicked => { root.apply-update(); }
+                        }
+                    }
+                }
+            }
+        }
+
+            Rectangle { height: parent.height - 52px; }
+        if root.toast-visible: Rectangle {
+            x: (parent.width - self.width) / 2;
+            width: min(420px, parent.width - 40px);
+            height: 32px;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: #3b424e;
+            background: #242a33;
+
+            Text {
+                x: 14px;
+                width: parent.width - 28px;
+                text: root.toast-text;
+                color: #eef0f2;
+                font-size: 10px;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+}

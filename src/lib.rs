@@ -1,7 +1,8 @@
 //! Actify-rs — нативная переработка Actify на Rust.
 //!
 //! Оригинальный Actify: goshkow (MIT). Автор переработки: peshk0v.
-//! Этап 1: бэкенд без GUI — SMTC polling, Discord IPC, конфиг, CLI.
+//! Этап 3: рабочий поток ядра (SMTC → resolver → Discord) + окно Slint, трей,
+//! настройки, локализация RU/EN и экран «О программе».
 
 pub mod app;
 pub mod artwork;
@@ -22,26 +23,20 @@ pub mod platform;
 pub mod presence;
 pub mod resolver;
 pub mod single_instance;
+pub mod ui;
 pub mod version;
 pub mod windows;
 
 use std::process::ExitCode;
-use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use serde::Serialize;
 use tracing::{info, warn};
 
-use ::windows::Win32::System::Console::SetConsoleCtrlHandler;
-use ::windows::core::BOOL;
-
 use crate::consts::{APP_NAME, APP_VERSION, ATTRIBUTION};
 use crate::model::{MediaSnapshot, now_unix_ms};
-use crate::paths::AppPaths;
-use crate::presence::{Outcome, PresenceManager, default_connector};
-use crate::resolver::{Decision, Resolver};
-
-static SHUTDOWN: OnceLock<Arc<app::StopFlag>> = OnceLock::new();
+use crate::platform::Platform;
+use crate::presence::{Outcome, safe_activity_url};
 
 pub fn run_cli() -> ExitCode {
     match cli::parse(std::env::args().skip(1)) {
@@ -94,26 +89,175 @@ fn run_command(args: cli::CliArgs) -> ExitCode {
     if args.once {
         return run_once(&loaded);
     }
-    run_background(paths, loaded, args.hidden)
+    run_gui(paths, loaded, args.hidden)
 }
 
-fn run_background(paths: AppPaths, loaded: config::LoadedConfig, hidden: bool) -> ExitCode {
+/// Обычный запуск: single instance, ядро в рабочем потоке, окно и трей.
+fn run_gui(paths: paths::AppPaths, loaded: config::LoadedConfig, hidden: bool) -> ExitCode {
     let guard = single_instance::InstanceGuard::primary();
     if !guard.is_primary() {
         info!(stage = "instance.secondary_exit", name = guard.name());
         return ExitCode::SUCCESS;
     }
-    let stop = app::StopFlag::new();
-    install_shutdown_handler(Arc::clone(&stop));
     if hidden {
         info!(stage = "cli.hidden");
     }
-    match app::run(paths, loaded, stop) {
+    match app::run_with_ui(paths, loaded, hidden) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("Actify-rs: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct Diagnostics {
+    pub app: AppSummary,
+    pub environment: windows::system_info::WindowsVersion,
+    pub config: ConfigSummary,
+    pub smtc: SmtcSummary,
+    pub discord: DiscordSummary,
+    pub presence: DiscordStatusView,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AppSummary {
+    pub name: &'static str,
+    pub version: &'static str,
+    pub description: &'static str,
+    pub license: &'static str,
+    pub beta: bool,
+    pub original_author: &'static str,
+    pub original_repository: &'static str,
+    pub fork_author: &'static str,
+    pub fork_repository: &'static str,
+    pub attribution: &'static str,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ConfigSummary {
+    pub path: String,
+    pub origin: &'static str,
+    pub schema_version: u32,
+    pub platforms_overridden: usize,
+    pub disabled_platforms: Vec<&'static str>,
+    pub show_paused_track: bool,
+    pub blocked_domains: usize,
+    pub hidden_activities: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SmtcSummary {
+    pub sessions: Option<usize>,
+    pub error: Option<String>,
+    pub primary: Option<TrackSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TrackSummary {
+    pub title: String,
+    pub artist: String,
+    pub album: Option<String>,
+    pub platform: &'static str,
+    pub session_key: String,
+    pub position_ms: u64,
+    pub duration_ms: u64,
+    pub paused: bool,
+}
+
+impl From<&crate::model::Track> for TrackSummary {
+    fn from(track: &crate::model::Track) -> Self {
+        Self {
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            platform: track.platform.key(),
+            session_key: track.session_key.clone(),
+            position_ms: track.position_ms,
+            duration_ms: track.duration_ms,
+            paused: track.paused,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiscordSummary {
+    pub pipe_present: bool,
+    pub pipe_index: Option<u8>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct DiscordStatusView {
+    pub connected: bool,
+    pub client_id: Option<String>,
+    pub last_error: Option<String>,
+}
+
+/// Диагностика `--diagnostics`: версия, ОС, конфиг, SMTC, Discord.
+pub fn collect_diagnostics(loaded: &config::LoadedConfig, snapshot: &MediaSnapshot) -> Diagnostics {
+    let primary = snapshot.primary.as_ref();
+    let session_count = windows::smtc::count_sessions();
+    let client = presence::IpcClient::connect(Platform::Browser.client_id());
+    let presence = match client {
+        Ok(scoped) => DiscordStatusView {
+            connected: true,
+            client_id: Some(scoped.client_id().to_string()),
+            last_error: None,
+        },
+        Err(error) => DiscordStatusView {
+            connected: false,
+            client_id: None,
+            last_error: Some(error.to_string()),
+        },
+    };
+    let pipe_index = presence::available_pipe(presence::ipc::DEFAULT_PIPE_PREFIX);
+    Diagnostics {
+        app: AppSummary {
+            name: APP_NAME,
+            version: APP_VERSION,
+            description: consts::APP_DESCRIPTION,
+            license: consts::APP_LICENSE,
+            beta: version::is_beta(APP_VERSION),
+            original_author: consts::ORIGINAL_AUTHOR,
+            original_repository: consts::ORIGINAL_REPOSITORY,
+            fork_author: consts::FORK_AUTHOR,
+            fork_repository: consts::FORK_REPOSITORY,
+            attribution: ATTRIBUTION,
+        },
+        environment: windows::system_info::windows_version(),
+        config: ConfigSummary {
+            path: loaded.path.display().to_string(),
+            origin: match loaded.origin {
+                config::ConfigOrigin::Defaults => "defaults",
+                config::ConfigOrigin::File => "file",
+                config::ConfigOrigin::RecoveredCorrupt => "recovered-corrupt",
+                config::ConfigOrigin::MigratedLegacy => "migrated-legacy",
+            },
+            schema_version: loaded.config.schema_version,
+            platforms_overridden: loaded.config.platforms_enabled.len(),
+            disabled_platforms: loaded
+                .config
+                .platforms_enabled
+                .iter()
+                .filter(|(_, enabled)| !**enabled)
+                .filter_map(|(key, _)| Platform::from_key(key))
+                .map(|platform| platform.key())
+                .collect(),
+            show_paused_track: loaded.config.show_paused_track,
+            blocked_domains: loaded.config.blocked_domains.len(),
+            hidden_activities: loaded.config.hidden_activities.len(),
+        },
+        smtc: SmtcSummary {
+            sessions: session_count.as_ref().ok().copied(),
+            error: session_count.err().map(|error| error.to_string()),
+            primary: primary.map(TrackSummary::from),
+        },
+        discord: DiscordSummary {
+            pipe_present: pipe_index.is_some(),
+            pipe_index,
+        },
+        presence,
     }
 }
 
@@ -125,7 +269,7 @@ fn run_diagnostics(loaded: &config::LoadedConfig) -> ExitCode {
             MediaSnapshot::empty(Instant::now(), now_unix_ms())
         }
     };
-    let diagnostics = app::collect_diagnostics(loaded, &snapshot);
+    let diagnostics = collect_diagnostics(loaded, &snapshot);
     match serde_json::to_string_pretty(&diagnostics) {
         Ok(json) => {
             println!("{json}");
@@ -198,8 +342,11 @@ fn run_once(loaded: &config::LoadedConfig) -> ExitCode {
     let mut manager = PresenceManager::new(default_connector());
     let outcome: Option<Outcome> = match decision {
         Decision::Publish => resolver.verdict(&loaded.config).map(|verdict| {
+            let mut track = verdict.track;
+            track.artwork_url = verdict.artwork.and_then(|url| safe_activity_url(&url));
+            track.source_url = verdict.url.and_then(|url| safe_activity_url(&url));
             manager.publish(
-                &verdict.publishable_track(),
+                &track,
                 app::publish_options(&loaded.config),
                 now,
                 resolver.detected_at_ms(),
@@ -226,20 +373,6 @@ fn run_once(loaded: &config::LoadedConfig) -> ExitCode {
     }
 }
 
-unsafe extern "system" fn console_ctrl_handler(_event: u32) -> BOOL {
-    if let Some(stop) = SHUTDOWN.get() {
-        stop.request();
-    }
-    BOOL(1)
-}
-
-fn install_shutdown_handler(stop: Arc<app::StopFlag>) {
-    let _ = SHUTDOWN.set(stop);
-    if let Err(error) = unsafe { SetConsoleCtrlHandler(Some(console_ctrl_handler), true) } {
-        warn!(stage = "app.ctrl_handler_failed", error = %error);
-    }
-}
-
 fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -252,10 +385,22 @@ pub fn attribution_line() -> String {
     format!("{APP_NAME} {APP_VERSION} — {ATTRIBUTION}")
 }
 
+use crate::presence::{PresenceManager, default_connector};
+use crate::resolver::{Decision, Resolver};
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::platform::Platform;
+    use crate::config::{Config, ConfigOrigin, LoadedConfig};
+    use std::path::PathBuf;
+
+    fn loaded(config: Config) -> LoadedConfig {
+        LoadedConfig {
+            config,
+            origin: ConfigOrigin::File,
+            path: PathBuf::from(r"C:\Users\user\AppData\Roaming\Actify-rs\config.json"),
+        }
+    }
 
     #[test]
     fn attribution_line_mentions_both_authors() {
@@ -298,6 +443,36 @@ mod tests {
         assert_eq!(json["decision"], "hold");
         assert!(json["snapshot"]["primary"].is_null());
         assert!(json["snapshot"].get("captured_at").is_none());
+    }
+
+    #[test]
+    fn diagnostics_serialize_app_attribution() {
+        let diagnostics = collect_diagnostics(
+            &loaded(Config::default()),
+            &MediaSnapshot::empty(Instant::now(), 0),
+        );
+        let json = serde_json::to_value(&diagnostics).expect("json");
+        assert_eq!(json["app"]["name"], "Actify-rs");
+        assert_eq!(json["app"]["original_author"], "goshkow");
+        assert_eq!(json["app"]["fork_author"], "peshk0v");
+        assert_eq!(json["app"]["license"], "MIT");
+        assert_eq!(json["config"]["schema_version"], 1);
+        assert!(
+            json["app"]["attribution"]
+                .as_str()
+                .is_some_and(|value| value.contains("goshkow"))
+        );
+    }
+
+    #[test]
+    fn diagnostics_list_disabled_platforms() {
+        let mut config = Config::default();
+        config.set_platform_enabled(Platform::Kick, false);
+        config.set_platform_enabled(Platform::Yandex, false);
+        let diagnostics = collect_diagnostics(&loaded(config), &MediaSnapshot::empty(Instant::now(), 0));
+        let mut disabled = diagnostics.config.disabled_platforms.clone();
+        disabled.sort_unstable();
+        assert_eq!(disabled, vec!["kick", "yandex"]);
     }
 
     #[test]
