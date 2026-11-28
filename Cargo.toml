@@ -15,14 +15,38 @@ original-repository = "https://github.com/goshkow/Actify"
 fork-author = "peshk0v"
 attribution = "Actify-rs is a Rust rework of Actify by goshkow, distributed under the MIT License."
 
+[features]
+default = []
+# Bing Images fallback for artwork is an extra network dependency and an
+# unstable source, so it stays opt-in (see ARCHITECTURE_AND_PORTING_PLAN §13).
+bing-fallback = []
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 url = "2"
+regex = "1"
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+tokio = { version = "1", default-features = false, features = [
+    "rt",
+    "time",
+    "sync",
+    "net",
+    "macros",
+    "fs",
+] }
+reqwest = { version = "0.13", default-features = false, features = [
+    "json",
+    "gzip",
+    "native-tls",
+    "charset",
+    "stream",
+] }
+tokio-tungstenite = "0.30"
+futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
 windows = { version = "0.62", features = [
     "Foundation",
     "Foundation_Collections",
@@ -35,6 +59,8 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
     "Win32_System_Threading",
     "Win32_System_WinRT",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [dev-dependencies]

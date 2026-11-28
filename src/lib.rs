@@ -4,11 +4,18 @@
 //! Этап 1: бэкенд без GUI — SMTC polling, Discord IPC, конфиг, CLI.
 
 pub mod app;
+pub mod artwork;
+pub mod browser;
 pub mod cli;
 pub mod config;
 pub mod consts;
+pub mod detect;
+pub mod http;
+pub mod ide;
 pub mod latest;
+pub mod links;
 pub mod logging;
+pub mod metadata;
 pub mod model;
 pub mod paths;
 pub mod platform;

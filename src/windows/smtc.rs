@@ -478,7 +478,7 @@ pub fn normalize_metadata(
 }
 
 fn split_apple_artist(artist: &str) -> Option<(String, String)> {
-    for separator in [" â€” ", " - "] {
+    for separator in [" — ", " - "] {
         if let Some(position) = artist.find(separator) {
             if position > 0 {
                 let left = artist[..position].trim().to_string();
@@ -644,7 +644,7 @@ mod tests {
             ("Clip".to_string(), String::new(), None)
         );
         assert_eq!(
-            normalize_metadata(Platform::Apple, "Song", "Artist â€” Album", ""),
+            normalize_metadata(Platform::Apple, "Song", "Artist — Album", ""),
             (
                 "Song".to_string(),
                 "Artist".to_string(),

@@ -370,24 +370,6 @@ pub const PLATFORMS: [PlatformMeta; 31] = [
     },
 ];
 
-const DESKTOP_MARKERS: [(&str, Platform); 9] = [
-    ("applemusic", Platform::Apple),
-    ("apple.music", Platform::Apple),
-    ("yandexmusic", Platform::Yandex),
-    ("yandex.music", Platform::Yandex),
-    ("youtubemusic", Platform::YouTubeMusic),
-    ("youtube.music", Platform::YouTubeMusic),
-    ("soundcloud", Platform::SoundCloud),
-    ("amazonmusic", Platform::AmazonMusic),
-    ("spotify", Platform::Spotify),
-];
-
-const SECONDARY_DESKTOP_MARKERS: [(&str, Platform); 3] = [
-    ("deezer", Platform::Deezer),
-    ("tidal", Platform::Tidal),
-    ("zvuk", Platform::SberZvuk),
-];
-
 const BROWSER_MARKERS: [&str; 8] = [
     "chrome", "msedge", "edge", "firefox", "opera", "brave", "vivaldi", "yandex",
 ];
@@ -477,27 +459,11 @@ pub fn is_browser_source(source: &str) -> bool {
 }
 
 pub fn detect_from_source(source: &str) -> Option<Platform> {
-    let value = source.trim().to_lowercase();
+    let value = source.trim();
     if value.is_empty() {
         return None;
     }
-    for (marker, platform) in DESKTOP_MARKERS {
-        if value.contains(marker) {
-            return Some(platform);
-        }
-    }
-    if value.contains("youtube") {
-        return Some(Platform::YouTubeMusic);
-    }
-    for (marker, platform) in SECONDARY_DESKTOP_MARKERS {
-        if value.contains(marker) {
-            return Some(platform);
-        }
-    }
-    if is_browser_source(&value) {
-        return Some(Platform::Browser);
-    }
-    None
+    crate::detect::platform_from_source(value, "")
 }
 
 #[cfg(test)]
