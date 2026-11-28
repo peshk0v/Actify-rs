@@ -1,9 +1,26 @@
-node_modules/
-dist/
-release/
-release-notes.md
-media-bridge/bin/
-media-bridge/obj/
-electron/resources/media-bridge/
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+*.profraw
+
+# Rust build artifacts
+/actify-rs/target/
+/release/
+
+# Legacy Electron reference code (not built anymore)
+legacy-electron/node_modules/
+legacy-electron/dist/
+legacy-electron/release/
+legacy-electron/release-notes.md
+legacy-electron/media-bridge/bin/
+legacy-electron/media-bridge/obj/
+legacy-electron/electron/resources/
+legacy-electron/.qa/artifacts/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
 *.log
-.qa/artifacts/
