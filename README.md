@@ -56,7 +56,7 @@ These credits must appear in:
 
 ## Building
 
-The Rust build instructions will be added in Stage 1. The legacy Electron build is documented in [`legacy-electron/README.md`](legacy-electron/README.md) and is not used for releases.
+The Rust build instructions will be added in Stage 1. The legacy Electron project is preserved in [`legacy-electron/`](legacy-electron/) (see `package.json` and `scripts/`) and is not used for releases.
 
 ## License
 

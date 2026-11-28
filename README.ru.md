@@ -56,7 +56,7 @@ Rust-воркспейс (`Cargo.toml`, `src/`, `crates/`) появится на 
 
 ## Сборка
 
-Инструкции по сборке Rust-версии появятся на Этапе 1. Сборка legacy-версии на Electron описана в [`legacy-electron/README.md`](legacy-electron/README.md) и для релизов не используется.
+Инструкции по сборке Rust-версии появятся на Этапе 1. Legacy-проект на Electron сохранён в [`legacy-electron/`](legacy-electron/) (см. `package.json` и `scripts/`) и для релизов не используется.
 
 ## Лицензия
 
