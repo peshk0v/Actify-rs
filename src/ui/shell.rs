@@ -10,6 +10,7 @@
 //! UI не выполняет сетевых вызовов: коллбеки только отправляют [`CommandEvent`]
 //! в mpsc-канал, а скачивание обложек и проверка обновлений идут в ядре.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
@@ -29,6 +30,12 @@ use crate::windows::tray::{self, Tray, TrayAction};
 pub const TICK_INTERVAL_MS: u64 = 250;
 /// Как часто опрашивать очередь трея.
 const TRAY_POLL_MS: u64 = 100;
+/// Интервал таймера настройки окна (иконка/скругление).
+const CHROME_POLL_MS: u64 = 50;
+/// Первые 2 секунды таймер настройки окна срабатывает на каждом тике.
+const CHROME_FAST_TICKS: u32 = 200 / CHROME_POLL_MS as u32;
+/// Дальше — раз в секунду (20 × 50 мс).
+const CHROME_SLOW_EVERY: u32 = 1000 / CHROME_POLL_MS as u32;
 
 /// Что нужно вызывающему после закрытия UI.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +56,9 @@ pub fn run(
     locale: Locale,
     start_hidden: bool,
 ) -> Result<UiExit, slint::PlatformError> {
+    // AppUserModelID — до создания окон: панель задач группирует окно, трей и
+    // ярлык как одно приложение.
+    prepare_process();
     let app = App::new()?;
     let state = Arc::new(UiState {
         quit_requested: AtomicBool::new(false),
@@ -94,11 +104,15 @@ pub fn run(
 
     let ticker = start_ticker(&app);
     let tray_timer = start_tray_timer(&app, &state, tray.clone());
+    // HWND появляется только внутри event loop, поэтому иконка и скругление
+    // применяются из таймера, который опрашивает окно до первого успеха.
+    let window_chrome = start_window_chrome_timer();
     // `run()` завершается вместе с последним окном, а при работе в трее окно
     // скрыто, поэтому крутим цикл до явного `quit_event_loop` из меню трея.
     let result = slint::run_event_loop_until_quit();
     ticker.stop();
     tray_timer.stop();
+    window_chrome.stop();
     drop(tray);
     state.sender.send(CommandEvent::Shutdown).ok();
     info!(stage = "ui.closed");
@@ -106,6 +120,58 @@ pub fn run(
     Ok(UiExit {
         quit_requested: state.quit_requested.load(Ordering::Relaxed),
     })
+}
+
+/// До создания окон: явный AppUserModelID процесса.
+#[cfg(windows)]
+fn prepare_process() {
+    if let Err(error) = crate::windows::win32::set_app_user_model_id() {
+        warn!(stage = "win32.app_id_failed", error = %error);
+    }
+}
+
+#[cfg(not(windows))]
+fn prepare_process() {}
+
+/// После создания окна: иконка из ресурса exe и скругление углов.
+///
+/// Нативное окно Slint создаётся уже внутри event loop, поэтому первый вызов
+/// возвращает `false`; вызывающий повторяет его из таймера.
+#[cfg(windows)]
+fn configure_window() -> bool {
+    crate::windows::win32::configure_window()
+}
+
+#[cfg(not(windows))]
+fn configure_window() -> bool {
+    false
+}
+
+/// Таймер настройки окна: опрашивает окно, пока Slint не создаст `HWND`.
+///
+/// Первые 2 секунды — каждые 50 мс (окно появляется почти сразу), дальше раз в
+/// секунду: при `--hidden` окно может быть создано через час, и до этого
+/// момента иконку ставить некуда. После успеха таймер останавливается.
+fn start_window_chrome_timer() -> Rc<Timer> {
+    let timer = Rc::new(Timer::default());
+    let weak = Rc::downgrade(&timer);
+    let mut ticks: u32 = 0;
+    timer.start(
+        TimerMode::Repeated,
+        Duration::from_millis(CHROME_POLL_MS),
+        move || {
+            ticks = ticks.saturating_add(1);
+            if ticks > CHROME_FAST_TICKS && !ticks.is_multiple_of(CHROME_SLOW_EVERY) {
+                return;
+            }
+            if configure_window()
+                && let Some(timer) = weak.upgrade()
+            {
+                timer.stop();
+            }
+        },
+    );
+    timer
 }
 
 fn close_window(app: &App, state: &UiState) {
@@ -202,6 +268,18 @@ fn connect_callbacks(app: &App, state: &Arc<UiState>) {
     });
 }
 
+/// Позиция для тикера: считается от снимка `captured_at`, а не инкрементом.
+///
+/// Нужна, чтобы прогресс не «замирал» при скрытом окне и не убегал, когда
+/// снимок приходит раз в несколько секунд. `None` — прогресс показывать нельзя
+/// (нет трека, live-трансляция или неизвестная длительность).
+pub fn tick_progress(view: &ui::NowPlayingView, now: Instant) -> Option<u64> {
+    if !view.has_track || view.duration_ms == 0 || view.is_live() {
+        return None;
+    }
+    Some(view.progress_at(now))
+}
+
 fn start_ticker(app: &App) -> Timer {
     let weak = app.as_weak();
     let timer = Timer::default();
@@ -209,17 +287,23 @@ fn start_ticker(app: &App) -> Timer {
         TimerMode::Repeated,
         Duration::from_millis(TICK_INTERVAL_MS),
         move || {
-            if let Some(app) = weak.upgrade()
-                && app.window().is_visible()
-                && app.get_has_track()
-                && !app.get_track_paused()
-                && app.get_duration_ms() > 0
-            {
-                let duration = app.get_duration_ms() as u64;
-                let next = (app.get_progress_ms() as u64 + TICK_INTERVAL_MS).min(duration);
-                app.set_progress_ms(next as i32);
-                app.set_progress_label(ui::format_time(next).into());
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            // Скрытое окно не мешает расчёту: это арифметика без обращения к UI.
+            let Some(view) = dispatch::current_track() else {
+                return;
+            };
+            let Some(position) = tick_progress(&view, Instant::now()) else {
+                return;
+            };
+            let label = ui::format_time(position);
+            // Обновляем окно только когда сменилась целая секунда.
+            if app.get_progress_label().as_str() == label {
+                return;
             }
+            app.set_progress_ms(position.min(i32::MAX as u64) as i32);
+            app.set_progress_label(label.into());
         },
     );
     timer
@@ -268,6 +352,19 @@ fn start_tray_timer(app: &App, state: &Arc<UiState>, tray: Option<Arc<Tray>>) ->
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::platform::Platform;
+
+    fn view(platform: Platform, duration_ms: u64, paused: bool, captured_at: Instant) -> ui::NowPlayingView {
+        ui::NowPlayingView {
+            has_track: true,
+            platform,
+            duration_ms,
+            position_ms: 30_000,
+            paused,
+            captured_at,
+            ..ui::NowPlayingView::default()
+        }
+    }
 
     #[test]
     fn tick_interval_matches_legacy_poller() {
@@ -279,5 +376,36 @@ mod tests {
     fn exit_reports_quit_flag() {
         let exit = UiExit { quit_requested: true };
         assert!(exit.quit_requested);
+    }
+
+    #[test]
+    fn tick_progress_is_derived_from_capture_time() {
+        let captured = Instant::now();
+        let playing = view(Platform::Spotify, 200_000, false, captured);
+        assert_eq!(tick_progress(&playing, captured), Some(30_000));
+        assert_eq!(
+            tick_progress(&playing, captured + Duration::from_secs(2)),
+            Some(32_000)
+        );
+
+        // Пауза не двигает позицию, но она всё равно берётся из снимка.
+        let paused = view(Platform::Spotify, 200_000, true, captured);
+        assert_eq!(
+            tick_progress(&paused, captured + Duration::from_secs(5)),
+            Some(30_000)
+        );
+
+        // Live и неизвестная длительность прогресс не показывают.
+        let stream = view(Platform::Twitch, 0, false, captured);
+        assert_eq!(tick_progress(&stream, captured), None);
+        let unknown = view(Platform::YouTube, 0, false, captured);
+        assert_eq!(tick_progress(&unknown, captured), None);
+
+        // Нет трека — тикеру нечего обновлять.
+        let empty = ui::NowPlayingView {
+            duration_ms: 200_000,
+            ..ui::NowPlayingView::default()
+        };
+        assert_eq!(tick_progress(&empty, captured), None);
     }
 }

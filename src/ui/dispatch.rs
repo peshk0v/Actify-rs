@@ -93,6 +93,17 @@ pub fn set_locale(locale: Locale) {
     }
 }
 
+/// Локаль из сохранённого конфига: отсутствие `language` оставляет текущую.
+///
+/// Ядро после любого сохранения шлёт только `Event::ConfigChanged`, поэтому
+/// локаль выводится здесь, а не из отдельного события.
+fn locale_from_config(current: Locale, config: &Config) -> Locale {
+    match config.language.as_deref().map(str::trim) {
+        Some(code) if !code.is_empty() => Locale::resolve(Some(code), None),
+        _ => current,
+    }
+}
+
 pub fn current_track() -> Option<ui::NowPlayingView> {
     inner().and_then(|inner| inner.current.lock().ok().and_then(|guard| guard.clone()))
 }
@@ -137,10 +148,20 @@ fn apply(event: Event) {
                 .lock()
                 .ok()
                 .and_then(|guard| guard.as_ref().and_then(|item| item.artwork_url.clone()));
+            let same_track = inner.current.lock().ok().is_some_and(|guard| {
+                guard.as_ref().is_some_and(|item| {
+                    view.has_track && item.platform == view.platform && item.title == view.title
+                })
+            });
             ui::apply_now_playing(app, &view, locale);
             let config = inner.config.lock().map(|guard| guard.clone()).unwrap_or_default();
             ui::apply_platforms(app, &config, Some(&view), locale);
-            if previous_art != view.artwork_url {
+            if !view.has_track {
+                ui::clear_artwork(app);
+            } else if previous_art != view.artwork_url || !same_track {
+                if view.artwork_url.is_none() && !same_track {
+                    ui::clear_artwork(app);
+                }
                 ui::apply_artwork(app, view.artwork_url.as_deref());
             }
             if let Ok(mut guard) = inner.current.lock() {
@@ -154,14 +175,25 @@ fn apply(event: Event) {
             ui::apply_discord(app, state, locale);
         }
         Event::ConfigChanged(next) => {
+            // Единственное событие после сохранения конфига: здесь же меняем
+            // локаль, иначе строки остаются на языке прошлого запуска.
+            let next_locale = locale_from_config(locale, &next);
+            let locale_changed = next_locale != locale;
+            if locale_changed {
+                set_locale(next_locale);
+                ui::apply_strings(app, next_locale);
+            }
             if let Ok(mut guard) = inner.config.lock() {
                 *guard = (*next).clone();
             }
-            ui::apply_config(app, &next, locale);
+            ui::apply_config(app, &next, next_locale);
             let current = inner.current.lock().ok().and_then(|guard| guard.clone());
-            ui::apply_platforms(app, &next, current.as_ref(), locale);
+            ui::apply_platforms(app, &next, current.as_ref(), next_locale);
+            if locale_changed && let Some(view) = current {
+                ui::apply_now_playing(app, &view, next_locale);
+            }
             let discord = inner.discord.lock().map(|guard| *guard).unwrap_or_default();
-            ui::apply_discord(app, discord, locale);
+            ui::apply_discord(app, discord, next_locale);
         }
         Event::Toast(message) => show_toast(&inner, message),
         Event::UpdateState(status) => ui::apply_update_state(app, &status),
@@ -272,6 +304,23 @@ mod tests {
         );
         assert_eq!(update_status_label(&UpdateStatus::UpToDate), "up-to-date");
         assert_eq!(update_status_label(&UpdateStatus::Installing), "installing");
+    }
+
+    #[test]
+    fn locale_follows_saved_config_and_keeps_current_without_it() {
+        let mut config = Config::default();
+        assert_eq!(locale_from_config(Locale::En, &config), Locale::En);
+        assert_eq!(locale_from_config(Locale::Ru, &config), Locale::Ru);
+
+        config.language = Some("en".to_string());
+        assert_eq!(locale_from_config(Locale::Ru, &config), Locale::En);
+        config.language = Some("ru".to_string());
+        assert_eq!(locale_from_config(Locale::En, &config), Locale::Ru);
+
+        config.language = Some("  ".to_string());
+        assert_eq!(locale_from_config(Locale::En, &config), Locale::En);
+        config.language = None;
+        assert_eq!(locale_from_config(Locale::Ru, &config), Locale::Ru);
     }
 
     #[test]

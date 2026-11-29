@@ -239,6 +239,42 @@ pub fn yandex_metadata(json: &str) -> Option<ResolvedMetadata> {
     metadata.has_data().then_some(metadata)
 }
 
+/// Видео ID из ссылки на конкретный ролик (`watch?v=…`, `youtu.be/<id>`,
+/// `music.youtube.com/watch?v=…`, `/shorts/<id>`).
+pub fn youtube_id_from_url(value: &str) -> Option<String> {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    let pattern = PATTERN.get_or_init(|| {
+        Regex::new(r"(?i)(?:[?&]v=|youtu\.be/|/shorts/|/embed/|/live/)([a-z0-9_-]{11})(?:[&?#/]|$)")
+            .expect("static youtube id regex")
+    });
+    pattern
+        .captures(value)
+        .and_then(|captured| captured.get(1))
+        .map(|matched| matched.as_str().to_string())
+}
+
+/// Обложка YouTube по видео ID: `maxresdefault` с откатом на `hqdefault`
+/// делает резолвер при валидации (`ArtworkCache`), здесь отдаётся один URL.
+pub fn youtube_thumbnail_url(video_id: &str) -> String {
+    format!("https://i.ytimg.com/vi/{video_id}/hqdefault.jpg")
+}
+
+/// Метаданные конкретной страницы YouTube без поиска: заголовок из `og:title`
+/// (или `<title>`), обложка — кадр из `i.ytimg.com`.
+pub fn youtube_page_metadata(html: &str, url: &str) -> Option<ResolvedMetadata> {
+    let video_id = youtube_id_from_url(url).or_else(|| youtube_video_id(html))?;
+    let title = html_meta(html, "og:title")
+        .or_else(|| html_meta(html, "twitter:title"))
+        .filter(|value| !value.trim().is_empty());
+    Some(ResolvedMetadata {
+        url: Some(url.to_string()),
+        art: Some(youtube_thumbnail_url(&video_id)),
+        art_origin: ArtworkOrigin::YouTube,
+        title,
+        ..ResolvedMetadata::default()
+    })
+}
+
 /// Кандидаты Яндекса для cross-provider fallback.
 pub fn yandex_cross_candidates(
     json: &str,
@@ -782,6 +818,45 @@ mod tests {
             Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
         assert!(youtube_metadata("<html>", Platform::YouTube).is_none());
+    }
+
+    #[test]
+    fn youtube_page_metadata_uses_video_id_from_url_and_og_title() {
+        assert_eq!(
+            youtube_id_from_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=x").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            youtube_id_from_url("https://youtu.be/dQw4w9WgXcQ?t=10").as_deref(),
+            Some("dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            youtube_id_from_url("https://www.youtube.com/shorts/abcdefghijk").as_deref(),
+            Some("abcdefghijk")
+        );
+        assert_eq!(youtube_id_from_url("https://www.youtube.com/"), None);
+        assert_eq!(
+            youtube_thumbnail_url("dQw4w9WgXcQ"),
+            "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg"
+        );
+
+        let html = r#"<head>
+            <meta property="og:title" content="Тестовый клип - YouTube">
+            <meta property="og:image" content="https://i.ytimg.com/vi/dQw4w9WgXcQ/maxresdefault.jpg">
+            </head>"#;
+        let metadata =
+            youtube_page_metadata(html, "https://www.youtube.com/watch?v=dQw4w9WgXcQ").expect("page");
+        assert_eq!(
+            metadata.url.as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+        );
+        assert_eq!(
+            metadata.art.as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+        assert_eq!(metadata.art_origin, ArtworkOrigin::YouTube);
+        assert_eq!(metadata.title.as_deref(), Some("Тестовый клип - YouTube"));
+        assert!(youtube_page_metadata("<html></html>", "https://www.youtube.com/feed").is_none());
     }
 
     const SOUNDCLOUD_PAGE: &str = r#"{

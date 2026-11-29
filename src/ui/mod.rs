@@ -32,7 +32,7 @@ use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 use tracing::debug;
 
 use crate::config::{self, Config};
-use crate::consts::{ACTIFY_BUTTON_URL, APP_VERSION, ORIGINAL_REPOSITORY};
+use crate::consts::{APP_VERSION, FORK_REPOSITORY, ORIGINAL_REPOSITORY};
 use crate::model::Track;
 use crate::platform::{Locale as PlatformLocale, Platform};
 use crate::ui::strings::{Locale, strings};
@@ -79,6 +79,16 @@ impl Default for NowPlayingView {
 }
 
 impl NowPlayingView {
+    /// Идёт ли трансляция без известной длительности.
+    ///
+    /// Поле структуры не расширяем: снимок приходит из ядра через `from_track`,
+    /// поэтому live выводится из платформы и отсутствия длительности. У IDE
+    /// прогресс-бара нет по определению, поэтому development исключён.
+    pub fn is_live(&self) -> bool {
+        self.has_track
+            && (self.platform.is_live() || (self.duration_ms == 0 && !self.platform.is_development()))
+    }
+
     pub fn from_track(track: &Track, captured_at: Instant) -> Self {
         Self {
             has_track: true,
@@ -171,13 +181,41 @@ pub fn download_artwork(url: &str, directory: &Path) -> Option<PathBuf> {
 }
 
 /// Декодирует скачанную обложку в `slint::Image`.
+///
+/// Обложки ограничиваются 900 px по длинной стороне: программный рендерер
+/// Slint хранит RGBA в памяти, и исходные 1200–3000 px картинки провайдеров
+/// стоили бы десятки мегабайт на одну обложку.
 pub fn artwork_image(path: &Path) -> Option<Image> {
     let image = image::open(path).ok()?;
+    Some(artwork_to_slint(decode_artwork(image)))
+}
+
+/// Максимальная сторона обложки для UI.
+pub const ARTWORK_MAX_SIDE: u32 = 900;
+
+fn decode_artwork(image: image::DynamicImage) -> image::DynamicImage {
+    let longest = image.width().max(image.height());
+    if longest <= ARTWORK_MAX_SIDE {
+        return image;
+    }
+    image.thumbnail(ARTWORK_MAX_SIDE, ARTWORK_MAX_SIDE)
+}
+
+fn artwork_to_slint(image: image::DynamicImage) -> Image {
     let rgba = image.to_rgba8();
     let (width, height) = rgba.dimensions();
-    let buffer =
-        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(rgba.as_raw(), width, height);
-    Some(Image::from_rgba8(buffer))
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        rgba.as_raw(),
+        width,
+        height,
+    ))
+}
+
+/// Декодирует уже скачанные байты обложки (кэш на диске мог быть записан
+/// старой версией без ограничения размера).
+pub fn artwork_image_bytes(bytes: &[u8]) -> Option<Image> {
+    let image = image::load_from_memory(bytes).ok()?;
+    Some(artwork_to_slint(decode_artwork(image)))
 }
 
 /// Форматирование позиции для строк вида `2:05`.
@@ -191,7 +229,16 @@ fn platform_icon(platform: Platform) -> Image {
     if let Some(image) = ICON_CACHE.with(|cache| cache.borrow().get(key).cloned()) {
         return image;
     }
-    let image = decoded_image(embedded_icons::platform_icon_bytes(key).unwrap_or_default());
+    // Известный запасной ключ: `browser` есть всегда, его иконка есть в assets.
+    let image = match embedded_icons::platform_icon_bytes(key) {
+        Some(bytes) => decoded_image(bytes),
+        None => {
+            tracing::warn!(target: "ui.icon_fallback", platform = key, "иконка платформы отсутствует, беру browser");
+            embedded_icons::platform_icon_bytes("browser")
+                .map(decoded_image)
+                .unwrap_or_default()
+        }
+    };
     ICON_CACHE.with(|cache| {
         cache.borrow_mut().insert(key, image.clone());
     });
@@ -275,6 +322,7 @@ pub fn apply_strings(ui: &App, locale: Locale) {
     strings.set_label_video(text.label_video.into());
     strings.set_label_media(text.label_media.into());
     strings.set_label_development(text.label_development.into());
+    strings.set_live(text.live.into());
     strings.set_hide_activity(text.hide_activity.into());
     strings.set_preview_title(text.preview_title.into());
     strings.set_preview_rich(text.preview_rich.into());
@@ -548,6 +596,7 @@ pub fn apply_now_playing(ui: &App, view: &NowPlayingView, locale: Locale) {
     let progress = view.progress_at(Instant::now());
     if !view.has_track {
         ui.set_has_track(false);
+        ui.set_track_is_live(false);
         ui.set_artwork_available(false);
         return;
     }
@@ -588,6 +637,7 @@ pub fn apply_now_playing(ui: &App, view: &NowPlayingView, locale: Locale) {
     ui.set_track_paused(view.paused);
     ui.set_track_site(view.site.clone().unwrap_or_default().into());
     ui.set_track_is_video(is_video);
+    ui.set_track_is_live(view.is_live());
     ui.set_track_is_browser(platform.is_browser());
     ui.set_track_icon(platform_icon(platform));
     ui.set_progress_ms(progress.min(i32::MAX as u64) as i32);
@@ -663,7 +713,9 @@ pub fn apply_update_state(ui: &App, status: &UpdateStatus) {
 /// Загружает обложку в `Image`.
 ///
 /// `file://` — уже сохранённый SMTC thumbnail, сеть не нужна. Остальные URL
-/// скачиваются в кэш и декодируются (только в рабочем потоке).
+/// скачиваются в кэш и декодируются (только в рабочем потоке). Если скачать
+/// не удалось, показывается последняя удачная обложка сессии: тёмная плитка с
+/// «♪» вместо нового трека выглядит как потеря данных.
 pub fn apply_artwork(ui: &App, url: Option<&str>) {
     let image = url.filter(|value| !value.trim().is_empty()).and_then(|value| {
         if let Some(path) = crate::artwork::local_artwork_path(value) {
@@ -678,9 +730,22 @@ pub fn apply_artwork(ui: &App, url: Option<&str>) {
             ui.set_artwork_available(true);
         }
         None => {
-            ui.set_artwork_available(false);
+            let previous = ui.get_artwork();
+            let keep = ui.get_artwork_available() && previous.size().width > 0;
+            if keep {
+                tracing::debug!(stage = "ui.artwork_kept_previous", url = url.unwrap_or_default());
+                ui.set_artwork_available(true);
+            } else {
+                ui.set_artwork_available(false);
+            }
         }
     }
+}
+
+/// Сбрасывает обложку (новый трек без обложки или пустое состояние).
+pub fn clear_artwork(ui: &App) {
+    ui.set_artwork_available(false);
+    ui.set_artwork(Image::default());
 }
 
 /// Применяет тему окна: логотип в title bar.
@@ -690,9 +755,12 @@ pub fn apply_theme(ui: &App) {
     theme.set_accent(slint::Color::from_rgb_u8(0xb4, 0x7a, 0xd2));
 }
 
-/// Ссылка кнопки Actify в превью.
+/// Ссылка кнопки Actify в превью: форк Actify-rs, а не оригинальный репозиторий.
+///
+/// Берём `FORK_REPOSITORY` напрямую: кнопка в предпросмотре должна вести на форк
+/// независимо от того, как настроен `ACTIFY_BUTTON_URL` для Discord.
 pub fn actify_button_url() -> &'static str {
-    ACTIFY_BUTTON_URL
+    FORK_REPOSITORY
 }
 
 /// Оригинальный репозиторий для экрана «О программе».
@@ -724,6 +792,7 @@ pub fn bootstrap(ui: &App, config: &Config, locale: Locale, discord: DiscordStat
     apply_update_state(ui, &UpdateStatus::Idle);
     ui.set_app_version(version_label().into());
     ui.set_update_version(APP_VERSION.into());
+    ui.set_share_url(actify_button_url().into());
 }
 
 #[cfg(test)]
@@ -778,6 +847,32 @@ mod tests {
     }
 
     #[test]
+    fn live_is_detected_from_platform_and_missing_duration() {
+        let stream = track(Platform::Twitch, false);
+        let mut view = NowPlayingView::from_track(&stream, Instant::now());
+        assert!(view.is_live(), "трансляция всегда live");
+        view.duration_ms = 0;
+        assert!(view.is_live());
+
+        let music = NowPlayingView::from_track(&track(Platform::Spotify, false), Instant::now());
+        assert!(!music.is_live());
+        let unknown_length = NowPlayingView {
+            duration_ms: 0,
+            ..music
+        };
+        assert!(unknown_length.is_live(), "нулевая длительность у медиа — live");
+
+        let ide = NowPlayingView::from_track(&track(Platform::VsCode, false), Instant::now());
+        assert!(!ide.is_live(), "у IDE прогресс-бара нет");
+        let ide_without_duration = NowPlayingView {
+            duration_ms: 0,
+            ..ide
+        };
+        assert!(!ide_without_duration.is_live());
+        assert!(!NowPlayingView::default().is_live());
+    }
+
+    #[test]
     fn album_line_shows_pause_time_like_legacy() {
         let view = NowPlayingView::from_track(&track(Platform::Spotify, true), Instant::now());
         assert_eq!(album_line(&view, Locale::Ru, 65_000), "На паузе · 1:05 / 3:20");
@@ -828,7 +923,7 @@ mod tests {
     fn version_label_keeps_semver() {
         assert!(version_label().starts_with(env!("CARGO_PKG_VERSION")));
         assert!(original_repository().contains("goshkow"));
-        assert_eq!(actify_button_url(), ORIGINAL_REPOSITORY);
+        assert_eq!(actify_button_url(), "https://github.com/peshk0v/Actify-rs");
     }
 
     #[test]

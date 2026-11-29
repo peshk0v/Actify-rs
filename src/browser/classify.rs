@@ -67,6 +67,10 @@ const YOUTUBE_TEXT: &[&str] = &[r"youtube\.com|youtube"];
 const SPOTIFY_TEXT: &[&str] = &["spotify|open\\.spotify"];
 
 /// Подсказка платформы по данным браузерного трека (`browserPlatformHint`).
+///
+/// `youtube.com/watch` — это YouTube-видео, а не музыка: музыкальная вкладка
+/// живёт на `music.youtube.com`, и без этого правила любой клип из браузера
+/// помечался как YouTube Music.
 pub fn browser_platform_hint(
     source_url: Option<&str>,
     site: Option<&str>,
@@ -74,6 +78,9 @@ pub fn browser_platform_hint(
 ) -> Option<Platform> {
     let url_value = format!("{} {}", source_url.unwrap_or_default(), site.unwrap_or_default()).to_lowercase();
     // URL выбранной страницы сильнее слов в заголовке вкладки.
+    if let Some(platform) = youtube_host_platform(source_url.or(site)) {
+        return Some(platform);
+    }
     const URL_RULES: [(&[&str], Platform); 18] = [
         (YANDEX_MUSIC, Platform::Yandex),
         (APPLE_MUSIC, Platform::Apple),
@@ -151,6 +158,29 @@ pub fn browser_platform_hint_for(track: &Track) -> Option<Platform> {
         track.site.as_deref(),
         track.source_context.as_deref(),
     )
+}
+
+/// YouTube Music и YouTube различаются только хостом: `music.youtube.com`
+/// — музыкальная вкладка, остальной `youtube.com` с `watch`/`shorts`/`youtu.be`
+/// — видео. Строка без схемы тоже разбирается (`youtube.com/watch?v=…`).
+pub fn youtube_host_platform(value: Option<&str>) -> Option<Platform> {
+    let value = value?.trim();
+    if value.is_empty() {
+        return None;
+    }
+    let with_scheme = if value.contains("://") {
+        value.to_string()
+    } else {
+        format!("https://{value}")
+    };
+    let host = crate::detect::url_host(&with_scheme)?;
+    if host == "music.youtube.com" {
+        return Some(Platform::YouTubeMusic);
+    }
+    if host == "youtube.com" || host.ends_with(".youtube.com") || host == "youtu.be" {
+        return Some(Platform::YouTube);
+    }
+    None
 }
 
 /// Видео-платформы, которые можно вывести из заголовка (`inferBrowserVideoPlatform`).
@@ -465,6 +495,38 @@ mod tests {
                 "{url}"
             );
         }
+    }
+
+    #[test]
+    fn youtube_host_decides_between_music_and_video() {
+        for (value, expected) in [
+            (
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                Some(Platform::YouTube),
+            ),
+            ("https://youtube.com/shorts/abc", Some(Platform::YouTube)),
+            ("https://m.youtube.com/watch?v=1", Some(Platform::YouTube)),
+            ("https://youtu.be/dQw4w9WgXcQ", Some(Platform::YouTube)),
+            ("youtube.com/watch?v=1", Some(Platform::YouTube)),
+            (
+                "https://music.youtube.com/watch?v=1",
+                Some(Platform::YouTubeMusic),
+            ),
+            ("https://example.com/youtube", None),
+        ] {
+            assert_eq!(youtube_host_platform(Some(value)), expected, "{value}");
+        }
+        assert_eq!(youtube_host_platform(None), None);
+        assert_eq!(youtube_host_platform(Some("  ")), None);
+        // Видео-страница с заголовком «YouTube Music» из рекомендаций остаётся видео.
+        assert_eq!(
+            browser_platform_hint(
+                Some("https://www.youtube.com/watch?v=1"),
+                None,
+                Some("YouTube Music — YouTube")
+            ),
+            Some(Platform::YouTube)
+        );
     }
 
     #[test]

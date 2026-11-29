@@ -8,6 +8,7 @@ fn main() {
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/app.slint", config).expect("compile ui/app.slint");
     generate_platform_icons();
+    embed_windows_resources();
     println!("cargo:rerun-if-changed=ui/app.slint");
     println!("cargo:rerun-if-changed=assets");
 }
@@ -21,6 +22,8 @@ fn generate_platform_icons() {
         .expect("read assets/platform-icons")
         .filter_map(Result::ok)
         .map(|entry| entry.path())
+        // Только файлы верхнего уровня: `originals/` — архив исходников, не встраиваем.
+        .filter(|path| path.is_file())
         .filter(|path| path.extension().is_some_and(|extension| extension == "png"))
         .collect();
     icons.sort();
@@ -40,4 +43,19 @@ fn generate_platform_icons() {
     let output = Path::new(&env::var("OUT_DIR").expect("OUT_DIR")).join("platform_icons.rs");
     fs::write(output, code).expect("write platform_icons.rs");
     println!("cargo:rerun-if-changed=assets/platform-icons");
+}
+
+/// Windows: иконка exe и иконка окна (ресурс с номером 1) встраиваются в
+/// бинарник. `win32::fix_window_icon` грузит её через `LoadImageW(…, 1, …)`.
+/// Ресурсный файл компилируется крейтом `embed-resource` (`assets/actify.rc`),
+/// запись COFF линкуется через `rustc-link-arg-bin`.
+fn embed_windows_resources() {
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    println!("cargo:rerun-if-changed=assets/actify.rc");
+    println!("cargo:rerun-if-changed=assets/actify.ico");
+    embed_resource::compile("assets/actify.rc", embed_resource::NONE)
+        .manifest_required()
+        .ok();
 }

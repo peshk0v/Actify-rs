@@ -39,6 +39,7 @@ pub struct Resolver {
     detected_at_ms: u64,
     empty_since: Option<Instant>,
     paused_since: Option<Instant>,
+    started_at: Instant,
 }
 
 impl Default for Resolver {
@@ -54,6 +55,7 @@ impl Resolver {
             detected_at_ms: 0,
             empty_since: None,
             paused_since: None,
+            started_at: Instant::now(),
         }
     }
 
@@ -71,6 +73,59 @@ impl Resolver {
 
     pub fn paused_since(&self) -> Option<Instant> {
         self.paused_since
+    }
+
+    /// Внешний кандидат (IDE): побеждает медиа-сессию, пока окно IDE на
+    /// переднем плане или пока ничего реально не играет.
+    ///
+    /// Legacy решал это в bridge (`prefer_development`), но окна там передавались
+    /// вместе с SMTC-снимком. Здесь окна приходят отдельным потоком рабочего
+    /// стола, поэтому приоритет проверяется перед выбором `primary`.
+    pub fn prefer_development(
+        &mut self,
+        development: &Track,
+        playing_media: bool,
+        now: Instant,
+        now_ms: u64,
+    ) -> Decision {
+        let active = development.foreground || !playing_media;
+        if active {
+            self.adopt(development.clone(), now, now_ms);
+        } else if self
+            .current
+            .as_ref()
+            .is_some_and(|track| track.platform.is_development())
+        {
+            // IDE потеряло передний план и заиграла музыка — уступаем ей,
+            // как только придёт снимок SMTC.
+            self.reset();
+        }
+        Decision::Hold
+    }
+
+    /// Принимает внешний трек как текущий (без переоценки фильтров).
+    fn adopt(&mut self, track: Track, now: Instant, now_ms: u64) {
+        if self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.session_key == track.session_key)
+        {
+            if let Some(current) = self.current.as_mut() {
+                current.foreground = track.foreground;
+            }
+            return;
+        }
+        self.empty_since = None;
+        self.paused_since = None;
+        self.detected_at_ms = now_ms;
+        debug!(
+            stage = "track.development",
+            title = %track.title,
+            platform = track.platform.key(),
+            foreground = track.foreground,
+            uptime_ms = now.saturating_duration_since(self.started_at).as_millis() as u64,
+        );
+        self.current = Some(track);
     }
 
     pub fn on_snapshot(
@@ -198,6 +253,21 @@ impl Resolver {
         self.current = None;
         self.empty_since = None;
         self.paused_since = None;
+    }
+
+    /// Уступает IDE, если оно на переднем плане.
+    ///
+    /// Вызывается после обработки снимка, когда можно честно ответить на вопрос
+    /// «играет ли медиа»: `primary` с паузой — нет.
+    pub fn adopt_development(&mut self, development: &Track, now: Instant, now_ms: u64) -> bool {
+        let playing_media = self.current.as_ref().is_some_and(|track| !track.paused)
+            && !self
+                .current
+                .as_ref()
+                .is_some_and(|track| track.platform.is_development());
+        let before = self.current.as_ref().map(|track| track.session_key.clone());
+        self.prefer_development(development, playing_media, now, now_ms);
+        self.current.as_ref().map(|track| track.session_key.clone()) != before
     }
 
     pub fn verdict(&self, config: &Config) -> Option<Verdict> {
@@ -365,6 +435,66 @@ mod tests {
             resolver.on_snapshot(&snapshot(item), &config, now, 1),
             Decision::Clear
         );
+    }
+
+    #[test]
+    fn foreground_development_wins_over_playing_media() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", false, 200_000)),
+            &config,
+            start,
+            1,
+        );
+        let mut ide = crate::ide::development_track(&crate::windows::window::WindowInfo {
+            handle: 1,
+            title: "main.rs — Actify — Visual Studio Code".to_string(),
+            class_name: "Chrome_WidgetWin_1".to_string(),
+            process: "code".to_string(),
+            foreground: false,
+        })
+        .expect("ide track");
+        assert!(
+            !resolver.adopt_development(&ide, start, 2),
+            "background IDE must not replace playing music"
+        );
+        ide.foreground = true;
+        assert!(resolver.adopt_development(&ide, start, 3));
+        assert_eq!(
+            resolver.current().map(|track| track.platform),
+            Some(Platform::VsCode)
+        );
+        // Повторный тик с тем же окном ничего не меняет.
+        assert!(!resolver.adopt_development(&ide, start, 4));
+    }
+
+    #[test]
+    fn development_wins_when_media_is_paused_or_absent() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        resolver.on_snapshot(
+            &snapshot(track(Platform::Spotify, "Song", true, 200_000)),
+            &config,
+            start,
+            1,
+        );
+        let ide = crate::ide::development_track(&crate::windows::window::WindowInfo {
+            handle: 1,
+            title: "lib.rs — Actify — RustRover".to_string(),
+            class_name: "SunAwtFrame".to_string(),
+            process: "rustrover64".to_string(),
+            foreground: false,
+        })
+        .expect("ide track");
+        assert!(resolver.adopt_development(&ide, start, 2));
+        assert_eq!(
+            resolver.current().map(|track| track.platform),
+            Some(Platform::RustRover)
+        );
+        assert_eq!(resolver.verdict(&config).expect("verdict").track.title, "lib.rs");
     }
 
     #[test]

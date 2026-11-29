@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::{Duration, Instant};
 
-use tracing::{info, warn};
+use tracing::{debug, info, warn};
 
 use crate::config::LoadedConfig;
 use crate::consts::APP_VERSION;
@@ -24,6 +24,7 @@ use crate::resolver::{Decision, Resolver};
 use crate::ui::command::CommandEvent;
 use crate::ui::service::UiService;
 use crate::ui::{self, Event, NowPlayingView, UpdateStatus};
+use crate::windows::desktop::{self, DesktopSnapshot};
 use crate::windows::smtc::{self, PollerWatchdog};
 
 /// Ритм рабочего цикла: UI перерисовывается каждые 250 мс.
@@ -138,6 +139,10 @@ pub fn run(context: CoreContext) -> Result<(), String> {
     let mut slot = Arc::new(Latest::<MediaSnapshot>::new());
     let mut poller = smtc::spawn(Arc::clone(&slot));
     let mut watchdog = PollerWatchdog::new(poller.heartbeat());
+    let desktop_slot = Arc::new(Latest::<DesktopSnapshot>::new());
+    let mut desktop = desktop::spawn(Arc::clone(&desktop_slot));
+    let mut desktop_seen = desktop_slot.version();
+    let mut desktop_latest: Option<DesktopSnapshot> = None;
     let mut resolver = Resolver::new();
     let mut runtime = Runtime::new();
     let mut metadata = MetadataWorker::new();
@@ -173,10 +178,25 @@ pub fn run(context: CoreContext) -> Result<(), String> {
         if let Waited::Fresh(tick) = slot.wait_after(seen_version, LOOP_STEP) {
             seen_version = tick.version;
             snapshot_changed = true;
-            let decision = resolver.on_snapshot(&tick.value, &config, now, now_unix_ms());
+            let mut snapshot = tick.value;
+            apply_browser_context(&mut snapshot, desktop_latest.as_ref());
+            let decision = resolver.on_snapshot(&snapshot, &config, now, now_unix_ms());
             runtime.apply(&resolver, &config, decision, now);
         } else if !slot.is_open() {
             break;
+        }
+        // Новый снимок рабочего стола меняет IDE-активность и браузерный контекст
+        // сразу, не дожидаясь следующего тика SMTC.
+        while let Waited::Fresh(tick) = desktop_slot.wait_after(desktop_seen, Duration::ZERO) {
+            desktop_seen = tick.version;
+            desktop_latest = Some(tick.value);
+        }
+        if let Some(world) = desktop_latest
+            .as_ref()
+            .and_then(|snapshot| snapshot.development.as_ref())
+            && resolver.adopt_development(world, now, now_unix_ms())
+        {
+            snapshot_changed = true;
         }
         let decision = resolver.on_tick(&config, now);
         runtime.apply(&resolver, &config, decision, now);
@@ -240,6 +260,7 @@ pub fn run(context: CoreContext) -> Result<(), String> {
 
     runtime.presence.shutdown();
     poller.stop();
+    desktop.stop();
     if let Err(error) = config.save_atomic(&paths.config_file) {
         warn!(stage = "config.save_on_exit_failed", error = %error);
     }
@@ -343,6 +364,61 @@ fn details_from(track: &Track, resolved: &crate::metadata::providers::ResolvedMe
         url: resolved.url.clone().or(fallback.url),
         art: resolved.art.clone().or(fallback.art),
         album: resolved.album.clone().or(fallback.album),
+    }
+}
+
+/// Дополняет SMTC-снимок браузерным контекстом и IDE из потока рабочего стола.
+///
+/// SMTC знает только AUMID и метаданные вкладки; URL страницы и заголовки
+/// вкладок приходят из UIA. Без этого `music.youtube.com` и `youtube.com/watch`
+/// неразличимы, а `yandex`-сессия из Chrome остаётся «Браузером».
+fn apply_browser_context(snapshot: &mut MediaSnapshot, desktop: Option<&DesktopSnapshot>) {
+    let Some(desktop) = desktop else {
+        return;
+    };
+    let Some(primary) = snapshot.primary.as_mut() else {
+        return;
+    };
+    if !crate::browser::is_browser_platform(primary.platform) {
+        return;
+    }
+    let (context, url) = crate::browser::context_for_track(primary, &desktop.world);
+    let platform_hint = crate::browser::classify::browser_platform_hint(
+        primary.source_url.as_deref(),
+        primary.site.as_deref(),
+        (!context.is_empty()).then_some(context.as_str()),
+    );
+    if context.is_empty() && url.is_none() && platform_hint.is_none() {
+        return;
+    }
+    if let Some(url) = url.clone() {
+        primary.source_url = Some(url);
+        primary.site = primary.source_url.as_deref().and_then(crate::detect::url_host);
+    }
+    if !context.is_empty() {
+        primary.source_context = Some(context);
+    }
+    if let Some(platform) = platform_hint {
+        if platform != primary.platform {
+            debug!(
+                stage = "track.browser_platform",
+                from = primary.platform.key(),
+                to = platform.key(),
+                url = primary.source_url.as_deref().unwrap_or_default(),
+            );
+        }
+        primary.platform = platform;
+        primary.kind = platform.kind();
+        primary.source_group = Some(format!("browser:{}", platform.key()));
+        primary.live = platform.is_live();
+        if platform.is_video() {
+            primary.artist.clear();
+        }
+        for track in &mut snapshot.tracks {
+            if track.session_key == primary.session_key {
+                *track = primary.clone();
+            }
+        }
     }
 }
 

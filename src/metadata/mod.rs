@@ -230,9 +230,10 @@ impl MetadataResolver {
                 }
             }
             Platform::YouTubeMusic | Platform::YouTube => {
-                if let Some(remote) = self.youtube(fetcher, &query, track.platform).await {
+                if let Some(remote) = self.youtube(fetcher, track).await {
                     info.url = remote.url;
                     info.art = remote.art;
+                    info.art_origin = remote.art_origin;
                 }
                 if info.art.is_some() {
                     return info;
@@ -297,18 +298,38 @@ impl MetadataResolver {
         providers::parse_apple_web_search(&page.text())
     }
 
-    async fn youtube<F: Fetcher>(
-        &self,
-        fetcher: &F,
-        query: &str,
-        platform: Platform,
-    ) -> Option<ResolvedMetadata> {
+    /// YouTube: сначала страница самого ролика (если браузер знает URL), затем
+    /// поиск. Видео из браузера (`youtube.com/watch`) не должно зависеть от
+    /// совпадения названия в поисковой выдаче: ID ролика уже в URL.
+    async fn youtube<F: Fetcher>(&self, fetcher: &F, track: &Track) -> Option<ResolvedMetadata> {
+        if let Some(url) = track.source_url.as_deref()
+            && providers::youtube_id_from_url(url).is_some()
+            && let Ok(page) = http::get_page(fetcher, url).await
+            && let Some(remote) = providers::youtube_page_metadata(&page.text(), url)
+        {
+            return Some(remote);
+        }
+        if track.platform == Platform::YouTube
+            && let Some(id) = track
+                .source_url
+                .as_deref()
+                .and_then(providers::youtube_id_from_url)
+        {
+            let watch = format!("https://www.youtube.com/watch?v={id}");
+            return Some(ResolvedMetadata {
+                url: Some(watch),
+                art: Some(providers::youtube_thumbnail_url(&id)),
+                art_origin: providers::ArtworkOrigin::YouTube,
+                ..ResolvedMetadata::default()
+            });
+        }
+        let query = format!("{} {}", track.title, track.artist);
         let url = format!(
             "https://www.youtube.com/results?search_query={}",
-            links::encode_component(query)
+            links::encode_component(&query)
         );
         let page = http::get_page(fetcher, &url).await.ok()?;
-        providers::youtube_metadata(&page.text(), platform)
+        providers::youtube_metadata(&page.text(), track.platform)
     }
 
     async fn soundcloud<F: Fetcher>(&mut self, fetcher: &F, track: &Track) -> Option<ResolvedMetadata> {
@@ -662,6 +683,33 @@ mod tests {
         assert_eq!(
             metadata.art.as_deref(),
             Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+    }
+
+    #[tokio::test]
+    async fn youtube_video_page_is_resolved_from_its_own_url() {
+        let page = r#"<head><meta property="og:title" content="Клип - YouTube"></head>"#;
+        let fetcher = MockFetcher::default()
+            .with(
+                "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                response(200, "text/html", page),
+            )
+            .with(
+                "https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg",
+                response(200, "image/jpeg", "bytes"),
+            );
+        let mut resolver = MetadataResolver::new();
+        let mut item = track(Platform::YouTube, "Клип", "");
+        item.source_url = Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ".to_string());
+        let metadata = resolver.resolve(&fetcher, &item, Instant::now()).await;
+        assert_eq!(
+            metadata.art.as_deref(),
+            Some("https://i.ytimg.com/vi/dQw4w9WgXcQ/hqdefault.jpg")
+        );
+        assert_eq!(metadata.art_origin, providers::ArtworkOrigin::YouTube);
+        assert_eq!(
+            metadata.url.as_deref(),
+            Some("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
         );
     }
 

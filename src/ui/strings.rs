@@ -63,6 +63,8 @@ pub struct Strings {
     pub label_video: &'static str,
     pub label_media: &'static str,
     pub label_development: &'static str,
+    /// Метка live-трансляции на месте прогресс-бара.
+    pub live: &'static str,
     pub hide_activity: &'static str,
 
     pub preview_title: &'static str,
@@ -174,6 +176,7 @@ pub const RU: Strings = Strings {
     label_video: "ВИДЕО",
     label_media: "МЕДИА",
     label_development: "РАЗРАБОТКА",
+    live: "LIVE",
     hide_activity: "Не показывать эту активность",
 
     preview_title: "Предпросмотр в Discord",
@@ -285,6 +288,7 @@ pub const EN: Strings = Strings {
     label_video: "VIDEO",
     label_media: "MEDIA",
     label_development: "DEVELOPMENT",
+    live: "LIVE",
     hide_activity: "Hide this activity",
 
     preview_title: "Discord preview",
@@ -415,6 +419,8 @@ mod tests {
         }
         assert_eq!(strings(Locale::Ru).nav_now, "Сейчас играет");
         assert_eq!(strings(Locale::En).nav_now, "Now playing");
+        assert_eq!(strings(Locale::Ru).live, "LIVE");
+        assert_eq!(strings(Locale::En).live, "LIVE");
         assert_eq!(Locale::Ru.other(), Locale::En);
         assert_eq!(Locale::En.code(), "en");
     }

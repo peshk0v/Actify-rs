@@ -60,7 +60,11 @@ pub const LOG_KEEP_DENOMINATOR: u64 = 4;
 pub const DEFAULT_UPDATE_REPOSITORY: &str = "peshk0v/Actify-rs";
 /// Репозиторий оригинала: старые конфиги указывали на него, но обновлять нужно форк.
 pub const LEGACY_UPDATE_REPOSITORY: &str = "goshkow/Actify";
-pub const ACTIFY_BUTTON_URL: &str = ORIGINAL_REPOSITORY;
+/// Кнопка «Actify» в активности Discord ведёт на форк, а не на оригинал: у форка
+/// свой набор релизов и свой README с атрибуцией.
+pub const ACTIFY_BUTTON_URL: &str = FORK_REPOSITORY;
+/// Подпись кнопки Actify в Discord.
+pub const ACTIFY_BUTTON_LABEL: &str = "Actify-rs";
 
 pub const FALLBACK_TITLE: &str = "Без названия";
 pub const FALLBACK_ARTIST: &str = "Неизвестный исполнитель";

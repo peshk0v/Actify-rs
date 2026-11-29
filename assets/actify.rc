@@ -1,0 +1,9 @@
+// Ресурсы Windows для actify-rs.
+//
+// Иконка с номером 1 нужна сразу в двух местах:
+//   - линкер кладёт её в ресурсы exe (иконка файла в Explorer и панели задач);
+//   - `src/windows/win32.rs` грузит её как `HICON` через
+//     `LoadImageW(GetModuleHandleW(None), MAKEINTRESOURCEW(1), IMAGE_ICON, ...)`
+//     и ставит окну `WM_SETICON` (ICON_BIG / ICON_SMALL).
+
+1 ICON "actify.ico"

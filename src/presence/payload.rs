@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 use url::Url;
 
 use crate::consts::{
-    ACTIFY_BUTTON_URL, ACTIVITY_URL_MAX_CHARS, FALLBACK_ACTIVITY_STATE, FALLBACK_TITLE, LISTEN_LABEL,
-    MAX_BUTTONS, PAUSED_LABEL, WATCH_LABEL,
+    ACTIFY_BUTTON_LABEL, ACTIFY_BUTTON_URL, ACTIVITY_URL_MAX_CHARS, FALLBACK_ACTIVITY_STATE, FALLBACK_TITLE,
+    LISTEN_LABEL, MAX_BUTTONS, PAUSED_LABEL, WATCH_LABEL,
 };
 use crate::model::Track;
 
@@ -184,7 +184,7 @@ pub fn buttons_for(track: &Track, activity_url: Option<&str>, policy: &ButtonPol
     }
     if policy.share_actify && buttons.len() < MAX_BUTTONS {
         buttons.push(ActivityButton {
-            label: "Actify".to_string(),
+            label: ACTIFY_BUTTON_LABEL.to_string(),
             url: ACTIFY_BUTTON_URL.to_string(),
         });
     }
@@ -421,8 +421,8 @@ mod tests {
         let activity = build_activity(&input(&item, None, Some("https://open.spotify.com/track/1")));
         assert_eq!(activity.buttons.len(), 2);
         assert_eq!(activity.buttons[0].label, "Слушать");
-        assert_eq!(activity.buttons[1].label, "Actify");
-        assert_eq!(activity.buttons[1].url, "https://github.com/goshkow/Actify");
+        assert_eq!(activity.buttons[1].label, "Actify-rs");
+        assert_eq!(activity.buttons[1].url, "https://github.com/peshk0v/Actify-rs");
 
         let video = track(Platform::Kick);
         let activity = build_activity(&input(&video, None, Some("https://kick.com/channel")));

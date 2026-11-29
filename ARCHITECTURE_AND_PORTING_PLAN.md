@@ -1677,8 +1677,87 @@ cargo build --release
 
 ---
 
-## Приложение A. Карта legacy-файлов
+## 15. Этап 6 — исправления по фидбеку (29.11.2026)
 
+**Статус: выполнен.** Коммит `feat(ui): polish ui, fix artwork, detection, rpc button and window chrome`.
+Работа шла по пяти независимым зонам (UI/вёрстка, окно и хром, иконки, рабочий стол/детект, обложки и RPC);
+первая редакция потока рабочего стола была сведена вручную после аудита (см. §15.1).
+
+### 15.1 Что реально было сломано
+
+| Проблема | Причина в коде | Фикс |
+|---|---|---|
+| История: нет обложек у браузерных видео/музыки | `NowPlayingView::artwork_url` заполнялся только провайдером; YouTube-видео без точного совпадения названия в поиске оставалось без `i.ytimg.com` | `metadata::resolve` для YouTube сначала читает страницу самого ролика (`youtube_id_from_url` → `og:title` + `i.ytimg.com/vi/<id>/hqdefault.jpg`), поиск — только запасной путь |
+| Вместо обложки — логотип платформы | UI держал `platform_icon` и обложку в разных свойствах, но при неудачной загрузке показывал пустую плитку `♪`; иконка платформы стоит только в строке источника (`track-icon`), в `large_image` не попадает | `apply_artwork` при ошибке сохраняет последнюю удачную обложку; `clear_artwork` сбрасывает её при смене трека; `large_image` — только публичный HTTPS из резолвера (§6.2) |
+| Вместо обычного Actify — кнопка «Actify-rs» | `ACTIFY_BUTTON_URL = ORIGINAL_REPOSITORY`, `buttons_for` жёстко писал `"Actify"` | `ACTIFY_BUTTON_URL = FORK_REPOSITORY`, `ACTIFY_BUTTON_LABEL = "Actify-rs"`, превью в UI использует `share-url` |
+| Видео YouTube определялось как музыка («слушает браузер») | `browser_platform_hint` проверял `youtube` до разбора хоста: `youtube.com/watch` с заголовком «… — YouTube Music» уходил в `YouTubeMusic`, а без совпадения названия падал в `Браузер` | `youtube_host_platform`: `music.youtube.com` → музыка, любой другой `youtube.com`/`youtu.be` → видео; проверка идёт до текстовых правил |
+| Браузерные сессии вообще не получали URL/вкладки | В `app.rs` поллер SMTC не использовал `browser::host`, `browser_context_for_track` и UIA — мёртвый код; `track.source_url` был `null` | `windows::desktop` опрашивает окна + UIA каждые 900 мс; `apply_browser_context` дополняет SMTC-снимок контекстом и провайдером до резолвера |
+| VS Code не определялся | `ide::*` и `prefer_development` не вызывались ни из `app.rs`, ни из `smtc.rs` | `Resolver::adopt_development`: IDE побеждает, если его окно foreground или ничего не играет (кроме паузы), как в legacy `prefer_development` |
+| Локаль не переключалась | `Language`-команда сохраняла конфиг, но UI не получал новую локаль | `dispatch` выводит локаль из `Event::ConfigChanged` и полностью перерисовывает строки, настройки, платформы и «Сейчас играет» |
+| Прогресс «не двигался» | тикер прибавлял 250 мс к `progress_ms` независимо от снимков, при скрытом окне останавливался, а метка считалась от старого снимка | тикер считает `progress_at(Instant::now())` от `captured_at`; UI трогается только при смене целой секунды; live (`duration == 0` или Twitch/Kick) показывает `LIVE` вместо полосы |
+| Кривые иконки платформ | смесь 128 и 256 px, разная оптическая масса, `intellij` подменялся логотипом JetBrains | `scripts/normalize-platform-icons.ps1`: все 31 PNG → 96×96, глиф ≤ 85 %, прозрачный фон, `IconTile` рисует подложку `#232830`; `intellij` = IntelliJ IDEA, удалены `intellij-idea`, `jetbrains-fallback`, `trovo` |
+| Нет иконки в панели задач | winit не получал `window_icon`, `AppUserModelID` не выставлялся | `windows::win32`: `SetCurrentProcessExplicitAppUserModelID("peshk0v.ActifyRs")`, `LoadImageW` ресурса 1 + `WM_SETICON`/`SetClassLongPtrW`; `assets/actify.rc` встраивается через `embed-resource` |
+| Прямой белый угол у скруглённого окна | `no-frame` + software renderer: winit создаёт непрозрачное окно, фон Slint-окна светлый (`fluent-light`), скругление `Rectangle` не режет окно | `SetWindowRgn(CreateRoundRectRgn(...))` с радиусом 14 px × DPI + `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND`; применяется тем же таймером, что и иконка (HWND появляется только в event loop) |
+
+### 15.2 Что сознательно не сделано (остаточные риски)
+
+- **CDP не подключён к поллеру.** UIA даёт URL адресной строки и вкладки, но не позицию/длительность
+  страницы; скорость чтения `audio/video` и точную позицию YouTube без `--remote-debugging-port`
+  взять неоткуда. Позиция после паузы берётся из SMTC (`GetTimelineProperties`), поэтому для
+  Chrome-видео прогресс начинается с 0:00 и идёт от `captured_at`.
+- **UIA видит только адресную строку окна в фокусе.** Фоновые вкладки Chrome не отдают URL, поэтому
+  провайдер браузерных сессий определяется по контексту (окно/вкладки) и только затем уточняется URL.
+- **Иконка и скругление зависят от имени класса окна winit** (`"Window Class"`); если оно изменится
+  при обновлении winit, в логе будет `win32.icon_failed`.
+- **`--diagnostics` читает SMTC без рабочего стола**: в нём `source_url` пуст, а `platform` остаётся
+  `browser` / `youtube-video` по AUMID. Полная картина видна в живом окне и в логе `track.browser_platform`.
+- Радиус скругления (14 px) продублирован в `ui/app.slint` и `windows::win32::WINDOW_RADIUS` —
+  при смене править оба места.
+
+### 15.3 Поток данных после Этапа 6
+
+```
+SMTC (350 мс, поток actify-smtc) ──┐
+                                   ├─> ядро (actify-core, 100 мс)
+Окна + UIA + IDE (900 мс, actify-desktop) ─┘   │
+   apply_browser_context: URL/вкладка → провайдер│
+   Resolver::adopt_development: IDE → primary   │
+                                                 ├─> MetadataWorker (страница → поиск → cross-provider)
+                                                 ├─> PresenceManager (Discord IPC)
+                                                 └─> dispatch (UI, тикер 250 мс)
+```
+
+`DesktopSnapshot` не попадает в Discord напрямую: только через `Track` в `Resolver`, чтобы
+дедупликация подписи и лимиты Discord остались одними.
+
+### 15.4 UI-сетка
+
+| Элемент | Значение |
+|---|---|
+| Окно | 780×478 (контент 774×472), `no-frame`, радиус 14 px |
+| Title bar | 46 px, логотип 34 px, кнопки 29×24, padding 7 / 14 |
+| Сайдбар | 176 px, padding 19 / 10 / 12, пункт 38 px, gap 5 |
+| Контент | padding 25 px, заголовок 25 px, отступ до подсказки 7 px, до контента 23 px |
+| Платформы | группа gap 18 px, заголовок 26 px, строка 58 px, иконка 30 px в подложке 8 px |
+| Настройки | карточка 58 px, padding 14 px, gap 10 px, заголовок группы 9 + 8 px |
+| Превью Discord | две карточки, `DiscordCards` 244 px, арт 72 / 50 px, прогресс 23 px |
+| Прогресс | 4 px, 23 px с подписями, live — красная точка + `LIVE` |
+
+### 15.5 Метрики после Этапа 6
+
+| Метрика | Значение |
+|---|---|
+| Память, окно открыто (Working Set / Private) | 46,6 / 11,5 МБ |
+| Память, окно скрыто (после 30 с) | 45,2 / 11,0 МБ |
+| CPU в фоне (16 логических ядер, 15–20 с окно) | ≈ 0,9 % одного ядра |
+| Потоки / handles | 21–22 / 446–479 (без роста за прогон) |
+| Тесты | 328 unit + 5 + 6 + 8 + 2 + 5 интеграционных, 0 падений |
+| Иконка exe | ресурс 1, `ExtractAssociatedIcon` = 32×32, пиксели `actify.png` |
+| Лог | `win32.icon_applied`, `desktop.started interval_ms=900` |
+
+---
+
+## Приложение A. Карта legacy-файлов
 | Файл | Что читать в первую очередь |
 |---|---|
 | `legacy-electron/electron/main.cjs` | `CONFIG_DEFAULTS`, `DEFAULT_DISCORD_CLIENT_IDS`, `PLATFORM_DEFINITIONS`, `browserPlatformHint`, `resolveTrackInfoUncached`, `handleTrack`, `setPresence`, `checkForUpdates`, `applyUpdate`, `createWindow`, `createTray`, `applyLoginItemSetting` |

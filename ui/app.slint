@@ -63,6 +63,7 @@ export global Strings {
     in property <string> label-video: "ВИДЕО";
     in property <string> label-media: "МЕДИА";
     in property <string> label-development: "РАЗРАБОТКА";
+    in property <string> live: "LIVE";
     in property <string> hide-activity: "Не показывать эту активность";
 
     in property <string> preview-title: "Предпросмотр в Discord";
@@ -356,17 +357,43 @@ component IconTile inherits Rectangle {
     in property <length> tile-size: 168px;
     in property <length> corner: 13px;
     in property <length> glyph-size: 56px;
+    // Режим «иконка платформы»: глиф на скруглённой подложке, contain + отступ.
+    // Режим «обложка трека» (по умолчанию): cover с обрезкой, без подложки.
+    in property <bool> platform-icon: false;
+    in property <color> tile-background: #232830;
     width: root.tile-size;
     height: root.tile-size;
     border-radius: root.corner;
-    background: #252a32;
-    clip: true;
+    background: root.platform-icon ? root.tile-background : #252a32;
+    clip: !root.platform-icon;
 
-    if root.is-available: Image {
+    if root.platform-icon: Rectangle {
+        // Подложка занимает весь тайл; глиф — по центру с внутренним отступом 12%.
+        border-radius: root.corner;
+        background: transparent;
+
+        if root.is-available: Image {
+            x: root.tile-size * 0.12;
+            y: root.tile-size * 0.12;
+            width: root.tile-size * 0.76;
+            height: root.tile-size * 0.76;
+            source: root.source-image;
+            image-fit: contain;
+        }
+        if !root.is-available: Text {
+            text: "♪";
+            color: #6f7783;
+            font-size: root.glyph-size;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    if !root.platform-icon: Image {
         source: root.source-image;
         image-fit: cover;
+        visible: root.is-available;
     }
-    if !root.is-available: Text {
+    if !root.platform-icon && !root.is-available: Text {
         text: "♪";
         color: #6f7783;
         font-size: root.glyph-size;
@@ -378,39 +405,66 @@ component IconTile inherits Rectangle {
 component TrackProgress inherits Rectangle {
     in property <int> progress: 0;
     in property <int> duration: 0;
+    in property <bool> live: false;
     in property <string> left-label: "";
     in property <string> right-label: "";
-    height: root.duration > 0 ? 23px : 0px;
+    visible: root.duration > 0 || root.live;
+    height: root.duration > 0 || root.live ? 23px : 0px;
 
-    Rectangle {
-        width: 100%;
-        height: 4px;
-        border-radius: 99px;
-        background: #353b46;
-        clip: true;
-
-        Rectangle {
-            width: parent.width * Math.min(1, root.progress / Math.max(1, root.duration));
-            height: 100%;
-            border-radius: 99px;
-            background: #f2f3f5;
-            animate width { duration: 200ms; easing: linear; }
-        }
-    }
-    Rectangle { height: 5px; }
-    HorizontalLayout {
+    // Live: та же высота 23px, но вместо полосы — точка и метка.
+    if root.live: HorizontalLayout {
+        y: (parent.height - self.height) / 2;
         height: 14px;
+        spacing: Theme.space-3;
+        cross-axis-alignment: center;
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            border-radius: 99px;
+            background: #f06b61;
+        }
         Text {
-            text: root.left-label;
-            color: #7b838f;
+            text: Strings.live;
+            color: #f06b61;
             font-size: 9px;
+            font-weight: 600;
+            letter-spacing: 1px;
+            vertical-alignment: center;
         }
         Rectangle { horizontal-stretch: 1; }
-        Text {
-            text: root.right-label;
-            color: #7b838f;
-            font-size: 9px;
-            horizontal-alignment: right;
+    }
+    if !root.live: VerticalLayout {
+        spacing: 0;
+        Rectangle {
+            width: 100%;
+            height: 4px;
+            border-radius: 99px;
+            background: #353b46;
+            clip: true;
+
+            Rectangle {
+                width: parent.width * Math.min(1, root.progress / Math.max(1, root.duration));
+                height: 100%;
+                border-radius: 99px;
+                background: #f2f3f5;
+                animate width { duration: 200ms; easing: linear; }
+            }
+        }
+        Rectangle { height: 5px; }
+        HorizontalLayout {
+            height: 14px;
+            Text {
+                text: root.left-label;
+                color: #7b838f;
+                font-size: 9px;
+            }
+            Rectangle { horizontal-stretch: 1; }
+            Text {
+                text: root.right-label;
+                color: #7b838f;
+                font-size: 9px;
+                horizontal-alignment: right;
+            }
         }
     }
 }
@@ -442,11 +496,13 @@ component PlatformRowView inherits Rectangle {
             mouse-cursor: pointer;
             Switch { x: 4px; y: 11px; checked: root.item.enabled; }
         }
-        Image {
-            width: 29px;
-            height: 29px;
-            source: root.item.icon;
-            image-fit: contain;
+        IconTile {
+            tile-size: 30px;
+            corner: 8px;
+            glyph-size: 20px;
+            platform-icon: true;
+            source-image: root.item.icon;
+            is-available: true;
         }
         VerticalLayout {
             spacing: 2px;
@@ -691,7 +747,8 @@ component BlocklistCard inherits Rectangle {
             Rectangle {
                 width: 34px;
                 border-radius: 8px;
-                background: add-hit.has-hover ? #c58fdd : Theme.accent;
+                background: add-hit.has-hover && add-hit.enabled ? #c58fdd : Theme.accent;
+                opacity: root.draft != "" ? 1 : 0.5;
                 Text {
                     text: "+";
                     color: #ffffff;
@@ -700,6 +757,7 @@ component BlocklistCard inherits Rectangle {
                     vertical-alignment: center;
                 }
                 add-hit := TouchArea {
+                    enabled: root.draft != "";
                     clicked => {
                         root.add(root.draft);
                         root.draft = "";
@@ -772,10 +830,12 @@ component DiscordCards inherits Rectangle {
     in property <string> action-label: "";
     in property <string> verb: "";
     in property <string> compact-eyebrow: "";
+    in property <bool> live: false;
+    in property <string> share-url: "";
     callback open-url(string);
-    height: 244px;
+    height: content.preferred-height;
 
-    VerticalLayout {
+    content := VerticalLayout {
         spacing: 0;
         Text {
             text: Strings.preview-title;
@@ -783,13 +843,16 @@ component DiscordCards inherits Rectangle {
             font-size: 14px;
             font-weight: 600;
         }
-            Rectangle { height: 2px; }
+            // legacy `.preview-heading` — 7px между заголовком и меткой.
+            Rectangle { height: Theme.title-gap; }
         Text {
             text: Strings.preview-rich;
             color: #78808d;
             font-size: 8px;
             letter-spacing: 1px;
         }
+            // legacy `.discord-card` — 14px от заголовка до карточек.
+            Rectangle { height: Theme.space-7; }
         HorizontalLayout {
             spacing: 14px;
             height: 216px;
@@ -850,6 +913,7 @@ component DiscordCards inherits Rectangle {
                         width: 100%;
                         progress: root.progress;
                         duration: root.duration;
+                        live: root.live;
                         left-label: root.progress-label;
                         right-label: root.duration-label;
                     }
@@ -917,7 +981,7 @@ component DiscordCards inherits Rectangle {
                     if root.show-share: ActionButton {
                         width: 100%;
                         label: Strings.share;
-                        clicked => { root.open-url("https://github.com/goshkow/Actify"); }
+                        clicked => { root.open-url(root.share-url); }
                     }
                 }
             }
@@ -945,6 +1009,7 @@ export component App inherits Window {
     in-out property <bool> track-paused: false;
     in property <string> track-site: "";
     in property <bool> track-is-video: false;
+    in property <bool> track-is-live: false;
     in property <bool> track-is-browser: false;
     in-out property <image> track-icon;
     in-out property <image> artwork;
@@ -972,6 +1037,8 @@ export component App inherits Window {
     in property <bool> pref-auto-updates: true;
     in property <bool> pref-beta: false;
     in property <string> language: "ru";
+    // Ссылка кнопки Actify в превью Discord; src/ui/mod.rs выставляет форк.
+    in property <string> share-url: "https://github.com/peshk0v/Actify-rs";
 
     in property <string> app-version: "";
     in property <string> update-version: "";
@@ -1108,7 +1175,8 @@ export component App inherits Window {
                     VerticalLayout {
                         padding-left: Theme.space-5;
                         padding-right: Theme.space-5;
-                        padding-top: Theme.space-8;
+                        // legacy `.sidebar { padding: 19px 10px 13px }`.
+                        padding-top: Theme.row-gap;
                         padding-bottom: Theme.space-6;
                         spacing: Theme.nav-gap;
 
@@ -1146,7 +1214,7 @@ export component App inherits Window {
                             background: #171a20;
 
                             HorizontalLayout {
-                                padding: Theme.space-4;
+                                padding: Theme.space-8;
                                 spacing: Theme.space-4;
                                 Rectangle {
                                     width: 8px;
@@ -1176,7 +1244,7 @@ export component App inherits Window {
                     }
 
                     Rectangle {
-                        x: 175px;
+                        x: parent.width - 1px;
                         width: 1px;
                         height: 100%;
                         background: #282d35;
@@ -1212,7 +1280,8 @@ export component App inherits Window {
                                 letter-spacing: -1px;
                             }
                             if root.active-screen == 1 || root.active-screen == 2: Rectangle {
-                                height: Theme.title-gap;
+                                // Заголовок экрана → подпись: ~10px по сетке.
+                                height: Theme.space-5;
                             }
                             if root.active-screen == 1: Text {
                                 text: Strings.platforms-hint;
@@ -1279,11 +1348,13 @@ export component App inherits Window {
                                             HorizontalLayout {
                                                 height: 29px;
                                                 spacing: Theme.space-4;
-                                                Image {
-                                                    width: 29px;
-                                                    height: 29px;
-                                                    source: root.track-icon;
-                                                    image-fit: contain;
+                                                IconTile {
+                                                    tile-size: 30px;
+                                                    corner: 8px;
+                                                    glyph-size: 20px;
+                                                    platform-icon: true;
+                                                    source-image: root.track-icon;
+                                                    is-available: true;
                                                 }
                                                 Text {
                                                     text: root.track-platform;
@@ -1299,14 +1370,16 @@ export component App inherits Window {
                                                 width: 235px;
                                                 progress: root.progress-ms;
                                                 duration: root.duration-ms;
+                                                live: root.track-is-live;
                                                 left-label: root.progress-label;
                                                 right-label: root.duration-label;
                                             }
                                         }
                                     }
 
+                                    // 23px между блоком now-playing и «Не показывать…».
                                     Rectangle {
-                                        height: 28px;
+                                        height: Theme.space-11;
                                         Text {
                                             text: Strings.hide-activity;
                                             color: hide-hit.has-hover ? #e4c4e9 : #9ca3af;
@@ -1336,6 +1409,8 @@ export component App inherits Window {
                                         duration: root.duration-ms;
                                         progress-label: root.progress-label;
                                         duration-label: root.duration-label;
+                                        live: root.track-is-live;
+                                        share-url: root.share-url;
                                         show-action: root.track-url != "" && (root.track-is-video ? root.pref-watch : root.pref-listen);
                                         show-share: root.pref-share;
                                         action-label: root.track-is-video ? Strings.watch : Strings.listen;
@@ -1485,7 +1560,10 @@ export component App inherits Window {
                                     picked(code) => { root.set-language(code); }
                                 }
 
-                                    Rectangle { height: Theme.title-gap; }
+                                // legacy `.settings-group + .settings-group { margin-top: 9px }`
+                                // и h2 `margin: 8px 2px 0`: итого 17px над заголовком.
+                                Rectangle { height: 9px; }
+                                Rectangle { height: Theme.space-4; }
                                 HorizontalLayout {
                                     height: 14px;
                                     padding-left: Theme.space-1;
@@ -1518,7 +1596,9 @@ export component App inherits Window {
                                     clicked => { root.set-preference("launchInTrayAtStartup"); }
                                 }
 
-                                    Rectangle { height: Theme.title-gap; }
+                                // Тот же отступ, что у предыдущей группы: 9 + 8px.
+                                Rectangle { height: 9px; }
+                                Rectangle { height: Theme.space-4; }
                                 HorizontalLayout {
                                     height: 14px;
                                     padding-left: Theme.space-1;
