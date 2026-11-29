@@ -1065,6 +1065,9 @@ export component App inherits Window {
     callback quit-requested();
     callback minimize-window();
     callback close-window();
+    callback begin-window-drag();
+    callback move-window();
+    callback end-window-drag();
     callback toggle-platform(string, bool);
     callback set-preference(string);
     callback set-language(string);
@@ -1090,10 +1093,24 @@ export component App inherits Window {
                 height: Theme.titlebar-height;
                 background: #121419;
 
-                WindowMoveArea {
+                // Заголовок тянется вручную: системный `WindowMoveArea`
+                // запускает `SC_MOVE`, и Windows рисует классический заголовок
+                // поверх клиентской области (winit держит `WS_CAPTION` в стиле).
+                drag-area := TouchArea {
                     x: 0;
                     width: parent.width - 74px;
                     height: 100%;
+                    mouse-cursor: move;
+                    pointer-event(event) => {
+                        if (event.button == PointerEventButton.left) {
+                            if (event.kind == PointerEventKind.down) {
+                                root.begin-window-drag();
+                            } else if (event.kind == PointerEventKind.up) {
+                                root.end-window-drag();
+                            }
+                        }
+                    }
+                    moved => { root.move-window(); }
                 }
 
                 HorizontalLayout {

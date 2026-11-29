@@ -1698,6 +1698,7 @@ cargo build --release
 | Кривые иконки платформ | смесь 128 и 256 px, разная оптическая масса, `intellij` подменялся логотипом JetBrains | `scripts/normalize-platform-icons.ps1`: все 31 PNG → 96×96, глиф ≤ 85 %, прозрачный фон, `IconTile` рисует подложку `#232830`; `intellij` = IntelliJ IDEA, удалены `intellij-idea`, `jetbrains-fallback`, `trovo` |
 | Нет иконки в панели задач | winit не получал `window_icon`, `AppUserModelID` не выставлялся | `windows::win32`: `SetCurrentProcessExplicitAppUserModelID("peshk0v.ActifyRs")`, `LoadImageW` ресурса 1 + `WM_SETICON`/`SetClassLongPtrW`; `assets/actify.rc` встраивается через `embed-resource` |
 | Прямой белый угол у скруглённого окна | `no-frame` + software renderer: winit создаёт непрозрачное окно, фон Slint-окна светлый (`fluent-light`), скругление `Rectangle` не режет окно | `SetWindowRgn(CreateRoundRectRgn(...))` с радиусом 14 px × DPI + `DWMWA_WINDOW_CORNER_PREFERENCE = ROUND`; применяется тем же таймером, что и иконка (HWND появляется только в event loop) |
+| При перетаскивании за заголовок появляется классический заголовок Windows | `WindowMoveArea` запускает системный `SC_MOVE`, а winit держит `WS_CAPTION` в стиле даже у окна без декораций — Windows рисует заголовок с кнопками поверх клиентской области | заголовок тянется вручную (`begin-window-drag`/`move-window`/`end-window-drag` + `SetWindowPos`), стиль окна дополнительно нормализуется в `WS_POPUP` без `WS_CAPTION`/`WS_BORDER`/`WS_SYSMENU`/`WS_THICKFRAME` |
 
 ### 15.2 Что сознательно не сделано (остаточные риски)
 

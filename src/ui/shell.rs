@@ -100,6 +100,11 @@ pub fn run(
         info!(stage = "ui.started_hidden");
     } else {
         app.show()?;
+        // HWND появляется внутри event loop; повторная настройка после показа
+        // возвращает окну стиль без рамки, если winit успел его пересобрать.
+        Timer::single_shot(Duration::from_millis(120), || {
+            configure_window();
+        });
     }
 
     let ticker = start_ticker(&app);
@@ -150,11 +155,13 @@ fn configure_window() -> bool {
 /// Таймер настройки окна: опрашивает окно, пока Slint не создаст `HWND`.
 ///
 /// Первые 2 секунды — каждые 50 мс (окно появляется почти сразу), дальше раз в
-/// секунду: при `--hidden` окно может быть создано через час, и до этого
-/// момента иконку ставить некуда. После успеха таймер останавливается.
+/// секунду. Таймер не останавливается после первого успеха: winit возвращает
+/// `WS_CAPTION` при показе окна из трея (`set_visible` пересобирает стили), и
+/// без повторного применения во время перетаскивания снова появляется
+/// классический заголовок. `configure_window` идемпотентен и дешёв: при
+/// неизменных стилях это один `FindWindowW` в секунду.
 fn start_window_chrome_timer() -> Rc<Timer> {
     let timer = Rc::new(Timer::default());
-    let weak = Rc::downgrade(&timer);
     let mut ticks: u32 = 0;
     timer.start(
         TimerMode::Repeated,
@@ -164,15 +171,35 @@ fn start_window_chrome_timer() -> Rc<Timer> {
             if ticks > CHROME_FAST_TICKS && !ticks.is_multiple_of(CHROME_SLOW_EVERY) {
                 return;
             }
-            if configure_window()
-                && let Some(timer) = weak.upgrade()
-            {
-                timer.stop();
-            }
+            configure_window();
         },
     );
     timer
 }
+
+#[cfg(windows)]
+fn window_drag_begin() {
+    crate::windows::win32::begin_window_drag();
+}
+
+#[cfg(not(windows))]
+fn window_drag_begin() {}
+
+#[cfg(windows)]
+fn window_drag_move() {
+    crate::windows::win32::move_window();
+}
+
+#[cfg(not(windows))]
+fn window_drag_move() {}
+
+#[cfg(windows)]
+fn window_drag_end() {
+    crate::windows::win32::end_window_drag();
+}
+
+#[cfg(not(windows))]
+fn window_drag_end() {}
 
 fn close_window(app: &App, state: &UiState) {
     mark_closed(state);
@@ -197,11 +224,21 @@ fn mark_closed(state: &UiState) {
 fn show_window(app: &App, state: &UiState) {
     app.window().set_minimized(false);
     app.show().ok();
+    // `set_visible` в winit пересобирает стили окна (`WS_CAPTION` возвращается),
+    // поэтому сразу и с задержкой снова снимаем рамку.
+    configure_window();
+    Timer::single_shot(Duration::from_millis(120), || {
+        configure_window();
+    });
     state.sender.send(CommandEvent::Visible(true)).ok();
     info!(stage = "window.shown");
 }
 
 fn connect_callbacks(app: &App, state: &Arc<UiState>) {
+    app.on_begin_window_drag(window_drag_begin);
+    app.on_move_window(window_drag_move);
+    app.on_end_window_drag(window_drag_end);
+
     let sender = state.sender.clone();
     app.on_toggle_platform(move |key, enabled| {
         sender

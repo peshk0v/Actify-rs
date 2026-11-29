@@ -13,7 +13,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 
-use ::windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use ::windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
     DwmSetWindowAttribute,
@@ -22,11 +22,15 @@ use ::windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ,
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use ::windows::Win32::System::Threading::GetCurrentProcessId;
 use ::windows::Win32::UI::HiDpi::GetDpiForWindow;
+use ::windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use ::windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GW_OWNER, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, ICON_BIG,
-    ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SendMessageW, SetClassLongPtrW, WM_SETICON, WS_VISIBLE,
+    GetClassNameW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
+    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW,
+    SetWindowPos, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WS_VISIBLE,
 };
 use ::windows::core::{BOOL, HSTRING, PCWSTR};
 use tracing::{debug, info, warn};
@@ -45,6 +49,8 @@ pub const APP_USER_MODEL_ID: &str = "peshk0v.ActifyRs";
 
 /// `HWND`, для которого иконка уже применена (0 — ещё нет).
 static ICON_HWND: AtomicIsize = AtomicIsize::new(0);
+/// `HWND`, для которого стили без рамки уже применены.
+static FRAMELESS_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Размер окна, для которого уже установлен регион: `width << 32 | height`.
 static REGION_SIZE: AtomicU64 = AtomicU64::new(0);
 
@@ -240,6 +246,134 @@ fn radius_for_dpi(dpi: u32) -> i32 {
         .max(2)
 }
 
+/// Состояние ручного перетаскивания заголовка.
+#[derive(Debug, Clone, Copy)]
+struct DragState {
+    hwnd: isize,
+    offset_x: i32,
+    offset_y: i32,
+}
+
+static DRAG: std::sync::Mutex<Option<DragState>> = std::sync::Mutex::new(None);
+
+/// Начало перетаскивания окна за заголовок.
+///
+/// Системный `WindowMoveArea`/`SC_MOVE` не используется: winit держит
+/// `WS_CAPTION` в стиле окна, и Windows во время системного перемещения рисует
+/// классический заголовок с кнопками поверх кастомного (см. `apply_frameless_style`).
+/// Здесь запоминается смещение курсора внутри окна; дальше окно двигается
+/// через `SetWindowPos` на каждом `moved` из Slint.
+pub fn begin_window_drag() {
+    let Some(hwnd) = find_window() else {
+        return;
+    };
+    let mut cursor = POINT::default();
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(from_handle(hwnd), &mut rect) }.is_err() {
+        return;
+    }
+    let state = DragState {
+        hwnd,
+        offset_x: cursor.x - rect.left,
+        offset_y: cursor.y - rect.top,
+    };
+    if let Ok(mut guard) = DRAG.lock() {
+        *guard = Some(state);
+    }
+    // Захват мыши: Slint отдаёт `moved` и за пределами окна, но `SetCapture`
+    // страхует от потери курсора на границе клиентской области.
+    unsafe {
+        SetCapture(from_handle(hwnd));
+    }
+}
+
+/// Перемещение окна к текущей позиции курсора (вызывается на `moved`).
+pub fn move_window() {
+    let Ok(guard) = DRAG.lock() else {
+        return;
+    };
+    let Some(state) = guard.as_ref() else {
+        return;
+    };
+    let mut cursor = POINT::default();
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return;
+    }
+    let x = cursor.x - state.offset_x;
+    let y = cursor.y - state.offset_y;
+    unsafe {
+        let _ = SetWindowPos(
+            from_handle(state.hwnd),
+            None,
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+}
+
+/// Конец перетаскивания: отпускает захват мыши.
+pub fn end_window_drag() {
+    let state = DRAG.lock().ok().and_then(|mut guard| guard.take());
+    if state.is_some() {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+    }
+}
+
+/// Снимает с окна стили стандартной рамки и заголовка.
+///
+/// winit 0.30 держит `WS_CAPTION | WS_BORDER | WS_SYSMENU` даже у окна без
+/// декораций: так Windows сохраняет Aero Snap и системные анимации. Пока в
+/// стиле есть `WS_CAPTION`, система во время интерактивного перемещения
+/// (`SC_MOVE`, который запускает `WindowMoveArea`) рисует классический заголовок
+/// поверх клиентской области — он выглядит как «Windows 95» и обрезается
+/// регионом скругления. `WM_NCCALCSIZE` winit прячет рамку только в покое.
+///
+/// Окно фиксированного размера, поэтому `WS_THICKFRAME`/`WS_SYSMENU` ему не
+/// нужны; `WS_POPUP` + `WS_VISIBLE` + `WS_EX_APPWINDOW` (его ставит winit)
+/// сохраняют окно на панели задач. Функция идемпотентна: повторный вызов
+/// меняет стиль только если winit вернул декорации (например, после показа из
+/// трея).
+fn apply_frameless_style(hwnd: HWND) -> bool {
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) } as u32;
+    let desired = frameless_style(style);
+    if desired == style {
+        return false;
+    }
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWL_STYLE, desired as isize);
+        // `SWP_FRAMECHANGED` заставляет Windows пересчитать не-клиентскую
+        // область; без него старый заголовок остаётся в кэше.
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+    // После смены стиля регион мог сброситься — пересоздаём его в
+    // `apply_round_region`.
+    REGION_SIZE.store(0, Ordering::Relaxed);
+    true
+}
+
+/// Стиль окна без рамки: `WS_POPUP` и без декораций, но с сохранением
+/// `WS_VISIBLE`/`WS_MINIMIZEBOX`/`WS_CLIP*`.
+fn frameless_style(style: u32) -> u32 {
+    let decorations = WS_CAPTION.0 | WS_BORDER.0 | WS_DLGFRAME.0 | WS_SYSMENU.0 | WS_THICKFRAME.0;
+    (style & !decorations) | WS_POPUP.0
+}
+
 /// Скруглённые углы окна.
 ///
 /// `Window.background` в Slint берётся из fluent-темы (`#FAFAFA` в светлой
@@ -335,6 +469,11 @@ pub fn configure_window() -> bool {
     let Some(hwnd) = find_window() else {
         return false;
     };
+    let handle = from_handle(hwnd);
+    if apply_frameless_style(handle) || FRAMELESS_HWND.load(Ordering::Relaxed) != hwnd {
+        FRAMELESS_HWND.store(hwnd, Ordering::Relaxed);
+        info!(stage = "win32.frameless_style_applied");
+    }
     if ICON_HWND.load(Ordering::Relaxed) != hwnd {
         match fix_window_icon() {
             Ok(()) => {
@@ -354,6 +493,24 @@ pub fn configure_window() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frameless_style_drops_caption_and_keeps_popup() {
+        // Типичный стиль winit для окна без декораций: WS_VISIBLE |
+        // WS_CLIPSIBLINGS | WS_CLIPCHILDREN | WS_CAPTION | WS_SYSMENU |
+        // WS_MINIMIZEBOX.
+        let winit_style = 0x16CA_0000u32;
+        let style = frameless_style(winit_style);
+        assert_eq!(style & WS_CAPTION.0, 0);
+        assert_eq!(style & WS_BORDER.0, 0);
+        assert_eq!(style & WS_SYSMENU.0, 0);
+        assert_eq!(style & WS_THICKFRAME.0, 0);
+        assert_ne!(style & WS_POPUP.0, 0);
+        assert_ne!(style & WS_VISIBLE.0, 0);
+        assert_ne!(style & 0x0002_0000, 0, "minimize box must survive");
+        // Идемпотентность: повторная нормализация ничего не меняет.
+        assert_eq!(frameless_style(style), style);
+    }
 
     #[test]
     fn app_background_is_colorref_of_101216() {
