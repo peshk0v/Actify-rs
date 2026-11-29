@@ -363,7 +363,11 @@ mod tests {
         assert!(!config.launch_at_startup);
         assert!(!config.launch_in_tray_at_startup);
         assert!(config.auto_check_updates);
-        assert!(!config.include_beta_updates);
+        assert_eq!(
+            config.include_beta_updates,
+            APP_VERSION.contains("-beta"),
+            "beta builds opt into beta updates by default, stable builds do not"
+        );
         assert!(!config.acrylic_backdrop);
         assert_eq!(config.update_repository, "peshk0v/Actify-rs");
         assert_eq!(config.language, None);
