@@ -400,6 +400,22 @@ pub fn publish_options(config: &crate::config::Config) -> crate::presence::Publi
     }
 }
 
+/// Язык интерфейса Windows: legacy выбирал RU по системной локали.
+fn system_locale_hint() -> Option<String> {
+    use ::windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
+    const CYRILLIC: [(u16, &str); 4] = [(0x19, "ru-RU"), (0x22, "uk-UA"), (0x23, "be-BY"), (0x3f, "kk-KZ")];
+    let primary = unsafe { GetUserDefaultUILanguage() } & 0x03ff;
+    if let Some((_, tag)) = CYRILLIC.iter().find(|(id, _)| *id == primary) {
+        return Some((*tag).to_string());
+    }
+    let mut buffer = [0u16; 85];
+    let length = unsafe { GetUserDefaultLocaleName(&mut buffer) };
+    if length > 1 {
+        return Some(String::from_utf16_lossy(&buffer[..length as usize - 1]));
+    }
+    Some("en-US".to_string())
+}
+
 /// Ключ скрытой активности (legacy `activityKey`).
 pub fn activity_key(track: &NowPlayingView) -> String {
     format!(
@@ -413,10 +429,8 @@ pub fn activity_key(track: &NowPlayingView) -> String {
 /// Поднимает рабочий поток и окно Slint. Возвращает ошибку, если UI не стартовал.
 pub fn run_with_ui(paths: AppPaths, loaded: LoadedConfig, hidden: bool) -> Result<(), String> {
     let (sender, receiver): (Sender<CommandEvent>, Receiver<CommandEvent>) = std::sync::mpsc::channel();
-    let locale = ui::strings::Locale::resolve(
-        loaded.config.language.as_deref(),
-        std::env::var("LANG").ok().as_deref(),
-    );
+    let locale =
+        ui::strings::Locale::resolve(loaded.config.language.as_deref(), system_locale_hint().as_deref());
     let service = Arc::new(UiService::new(
         sender.clone(),
         loaded.config.clone(),

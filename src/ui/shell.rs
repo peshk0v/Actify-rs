@@ -63,6 +63,14 @@ pub fn run(
     let close_state = Arc::clone(&state);
     app.on_close_window(move || close_window(&close_app, &close_state));
 
+    // Системное закрытие (Alt+F4, кнопка в панели задач): без этого обработчика
+    // Slint закрывает окно сам, минуя `close-window`.
+    let request_state = Arc::clone(&state);
+    app.window().on_close_requested(move || {
+        mark_closed(&request_state);
+        slint::CloseRequestResponse::HideWindow
+    });
+
     // `quit-requested` — публичный вызов для трея и внешних интеграций:
     // обработчик висит на флаге, который проверяет таймер трея.
     let quit_state = Arc::clone(&state);
@@ -86,7 +94,9 @@ pub fn run(
 
     let ticker = start_ticker(&app);
     let tray_timer = start_tray_timer(&app, &state, tray.clone());
-    let result = app.run();
+    // `run()` завершается вместе с последним окном, а при работе в трее окно
+    // скрыто, поэтому крутим цикл до явного `quit_event_loop` из меню трея.
+    let result = slint::run_event_loop_until_quit();
     ticker.stop();
     tray_timer.stop();
     drop(tray);
@@ -99,29 +109,30 @@ pub fn run(
 }
 
 fn close_window(app: &App, state: &UiState) {
+    mark_closed(state);
+    app.hide().ok();
+}
+
+/// Реакция на закрытие: прячем в трей или просим ядро о выходе.
+fn mark_closed(state: &UiState) {
     if state.quit_requested.load(Ordering::Relaxed) {
         return;
     }
     if state.minimize_to_tray.load(Ordering::Relaxed) {
-        if app.window().is_visible() {
-            app.hide().ok();
-            state.sender.send(CommandEvent::Visible(false)).ok();
-            info!(stage = "window.hidden_to_tray");
-        }
+        state.sender.send(CommandEvent::Visible(false)).ok();
+        info!(stage = "window.hidden_to_tray");
         return;
     }
-    // Минимизация/закрытие без трея: выходим через обработчик таймера.
+    // Без трея: выходим через обработчик таймера.
     state.quit_requested.store(true, Ordering::Relaxed);
     state.sender.send(CommandEvent::Shutdown).ok();
-    if app.window().is_visible() {
-        app.hide().ok();
-    }
 }
 
 fn show_window(app: &App, state: &UiState) {
     app.window().set_minimized(false);
     app.show().ok();
     state.sender.send(CommandEvent::Visible(true)).ok();
+    info!(stage = "window.shown");
 }
 
 fn connect_callbacks(app: &App, state: &Arc<UiState>) {
@@ -226,6 +237,9 @@ fn start_tray_timer(app: &App, state: &Arc<UiState>, tray: Option<Arc<Tray>>) ->
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            if crate::single_instance::take_show_request() {
+                show_window(&app, &state);
+            }
             for action in tray::drain(tray.as_deref()) {
                 match action {
                     TrayAction::Show => {

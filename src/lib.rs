@@ -96,6 +96,8 @@ fn run_command(args: cli::CliArgs) -> ExitCode {
 fn run_gui(paths: paths::AppPaths, loaded: config::LoadedConfig, hidden: bool) -> ExitCode {
     let guard = single_instance::InstanceGuard::primary();
     if !guard.is_primary() {
+        // Второй запуск: просим первичный экземпляр показать окно, как legacy `second-instance`.
+        guard.request_show();
         info!(stage = "instance.secondary_exit", name = guard.name());
         return ExitCode::SUCCESS;
     }
