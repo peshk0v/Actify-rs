@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicIsize, AtomicU64, Ordering};
 
 use ::windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use ::windows::Win32::Graphics::Dwm::{
-    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND,
-    DwmSetWindowAttribute,
+    DWMWA_BORDER_COLOR, DWMWA_CAPTION_COLOR, DWMWA_NCRENDERING_POLICY, DWMWA_TRANSITIONS_FORCEDISABLED,
+    DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
 use ::windows::Win32::Graphics::Gdi::{CreateRoundRectRgn, DeleteObject, HGDIOBJ, SetWindowRgn};
 use ::windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -26,11 +26,11 @@ use ::windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use ::windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
 use ::windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GA_ROOT, GCLP_HICON, GCLP_HICONSM, GW_OWNER, GWL_STYLE, GetAncestor,
-    GetClassNameW, GetCursorPos, GetWindow, GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId,
-    ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW, SetWindowLongPtrW,
-    SetWindowPos, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
-    WS_VISIBLE,
+    GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindow, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED, LoadImageW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetClassLongPtrW,
+    SetWindowLongPtrW, SetWindowPos, WM_SETICON, WS_BORDER, WS_CAPTION, WS_DLGFRAME, WS_POPUP, WS_SYSMENU,
+    WS_THICKFRAME, WS_VISIBLE,
 };
 use ::windows::core::{BOOL, HSTRING, PCWSTR};
 use tracing::{debug, info, warn};
@@ -53,6 +53,8 @@ static ICON_HWND: AtomicIsize = AtomicIsize::new(0);
 static FRAMELESS_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Размер окна, для которого уже установлен регион: `width << 32 | height`.
 static REGION_SIZE: AtomicU64 = AtomicU64::new(0);
+/// Последнее окно переднего плана: смена активации требует сброса DWM-рамки.
+static FOREGROUND_HWND: AtomicIsize = AtomicIsize::new(0);
 
 /// Ошибка правки нативного окна. `Display` используется в логах.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -392,6 +394,34 @@ fn apply_window_rounding() -> Result<(), Win32Error> {
 }
 
 fn set_dwm_attributes(hwnd: HWND) {
+    // DWM не должен рисовать не-клиентскую область: у окна кастомный заголовок,
+    // а кэшированная рамка/заголовок проявляются при потере фокуса и переключении
+    // приложений. В SDK `DWMNCRP_DISABLED = 2`; константа крейта `windows`
+    // в этой версии перепутана с `DWMNCRP_ENABLED`, поэтому значение задано явно.
+    let policy = 2i32;
+    if let Err(error) = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_NCRENDERING_POLICY,
+            &policy as *const i32 as *const c_void,
+            std::mem::size_of_val(&policy) as u32,
+        )
+    } {
+        debug!(stage = "win32.dwm_attr_failed", attribute = 2, error = ?error.code());
+    }
+    // Без DWM-анимаций окно не показывает устаревший кадр с заголовком при
+    // активации/деактивации.
+    let transitions_disabled = 1i32;
+    if let Err(error) = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            &transitions_disabled as *const i32 as *const c_void,
+            std::mem::size_of_val(&transitions_disabled) as u32,
+        )
+    } {
+        debug!(stage = "win32.dwm_attr_failed", attribute = 3, error = ?error.code());
+    }
     let preference = DWMWCP_ROUND.0;
     let border = app_background_color();
     if let Err(error) = unsafe {
@@ -459,6 +489,27 @@ const fn app_background_color() -> u32 {
     0x0016_1210
 }
 
+/// Принудительно сбрасывает кэш не-клиентской рамки после смены активации.
+///
+/// DWM запоминает рамку/заголовок на момент создания окна. Даже после снятия
+/// `WS_CAPTION` при потере фокуса может мелькнуть старый заголовок; `SWP_FRAMECHANGED`
+/// вместе с повторным `DWMNCRP_DISABLED` очищает этот кэш.
+fn force_frame_refresh(hwnd: HWND) {
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+        );
+    }
+    set_dwm_attributes(hwnd);
+    REGION_SIZE.store(0, Ordering::Relaxed);
+}
+
 /// Идемпотентная настройка окна: иконка (один раз на HWND) и скругление
 /// (повторно при смене размера или пересоздании окна).
 ///
@@ -473,6 +524,12 @@ pub fn configure_window() -> bool {
     if apply_frameless_style(handle) || FRAMELESS_HWND.load(Ordering::Relaxed) != hwnd {
         FRAMELESS_HWND.store(hwnd, Ordering::Relaxed);
         info!(stage = "win32.frameless_style_applied");
+    }
+    // Смена foreground — активация/деактивация окна: сбрасываем DWM-рамку,
+    // иначе на верхней кромке появляется классический заголовок.
+    let foreground = unsafe { GetForegroundWindow() }.0 as isize;
+    if FOREGROUND_HWND.swap(foreground, Ordering::Relaxed) != foreground {
+        force_frame_refresh(handle);
     }
     if ICON_HWND.load(Ordering::Relaxed) != hwnd {
         match fix_window_icon() {

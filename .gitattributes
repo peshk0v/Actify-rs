@@ -1,0 +1,17 @@
+# Keep every text file LF in the repository and in CI checkouts.
+# Windows runners default to core.autocrlf=true, which turned LF files into
+# CRLF and made `cargo fmt --check` fail with "Incorrect newline style".
+* text=auto eol=lf
+
+# Binary assets must not be normalized.
+*.png binary
+*.ico binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.zip binary
+*.exe binary
+*.dll binary
+*.ttf binary
+*.otf binary
