@@ -9,6 +9,16 @@ description = "Actify-rs — native Rust rework of Actify by goshkow"
 repository = "https://github.com/peshk0v/Actify-rs"
 license = "MIT"
 readme = "README.md"
+autobins = false
+
+[[bin]]
+name = "actify-rs"
+path = "src/main.rs"
+
+# Отдельный процесс обновления: заменяет запущенный exe после выхода приложения.
+[[bin]]
+name = "actify-updater"
+path = "src/bin/actify-updater.rs"
 
 [package.metadata.actify]
 original-author = "goshkow"
@@ -26,6 +36,8 @@ bing-fallback = []
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
+sha2 = "0.11"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 url = "2"
 regex = "1"
 thiserror = "2"

@@ -14,6 +14,17 @@ pub mod strings;
 
 pub use service::UiService;
 
+/// Сгенерированный build.rs список встроенных иконок платформ.
+mod embedded_icons {
+    include!(concat!(env!("OUT_DIR"), "/platform_icons.rs"));
+}
+
+thread_local! {
+    /// Декодированные иконки: строки платформ пересобираются часто.
+    static ICON_CACHE: std::cell::RefCell<std::collections::HashMap<&'static str, Image>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -104,6 +115,7 @@ pub enum UpdateStatus {
         latest: String,
         notes: String,
     },
+    Installing,
     UpToDate,
     Unavailable,
 }
@@ -174,24 +186,34 @@ pub fn format_time(ms: u64) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn asset_path(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("assets")
-        .join("platform-icons")
-        .join(name)
-}
-
 fn platform_icon(platform: Platform) -> Image {
-    Image::load_from_path(&asset_path(&format!("{}.png", platform.key()))).unwrap_or_default()
+    let key = platform.key();
+    if let Some(image) = ICON_CACHE.with(|cache| cache.borrow().get(key).cloned()) {
+        return image;
+    }
+    let image = decoded_image(embedded_icons::platform_icon_bytes(key).unwrap_or_default());
+    ICON_CACHE.with(|cache| {
+        cache.borrow_mut().insert(key, image.clone());
+    });
+    image
 }
 
 fn app_icon() -> Image {
-    Image::load_from_path(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("assets")
-            .join("actify.png"),
-    )
-    .unwrap_or_default()
+    decoded_image(include_bytes!("../../assets/actify.png"))
+}
+
+/// Декодирует встроенный PNG в `slint::Image` (иконки лежат внутри бинарника).
+fn decoded_image(bytes: &[u8]) -> Image {
+    let Ok(image) = image::load_from_memory(bytes) else {
+        return Image::default();
+    };
+    let rgba = image.to_rgba8();
+    let (width, height) = rgba.dimensions();
+    slint::Image::from_rgba8(slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+        rgba.as_raw(),
+        width,
+        height,
+    ))
 }
 
 pub fn platform_display(platform: Platform, locale: Locale) -> &'static str {
@@ -608,6 +630,11 @@ pub fn apply_update_state(ui: &App, status: &UpdateStatus) {
         UpdateStatus::Checking => {
             ui.set_checking_updates(true);
         }
+        UpdateStatus::Installing => {
+            ui.set_checking_updates(false);
+            ui.set_applying_update(true);
+            ui.set_update_modal_open(true);
+        }
         UpdateStatus::Available { latest, notes } => {
             ui.set_checking_updates(false);
             ui.set_applying_update(false);
@@ -717,6 +744,15 @@ mod tests {
             foreground: false,
             live: false,
         }
+    }
+
+    #[test]
+    fn platform_icons_are_embedded_in_the_binary() {
+        assert!(embedded_icons::platform_icon_bytes("spotify").is_some());
+        assert!(embedded_icons::platform_icon_bytes("missing").is_none());
+        let icon = platform_icon(Platform::Spotify);
+        assert!(icon.size().width > 0);
+        assert!(app_icon().size().width > 0);
     }
 
     #[test]

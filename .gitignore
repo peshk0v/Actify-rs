@@ -7,6 +7,9 @@
 # Rust build artifacts
 /actify-rs/target/
 /release/
+/dist/
+/release-notes.md
+clippy-report.txt
 
 # Legacy Electron reference code (not built anymore)
 legacy-electron/node_modules/

@@ -49,7 +49,9 @@ pub const LOG_MAX_BYTES: u64 = 8 * 1024 * 1024;
 pub const LOG_KEEP_NUMERATOR: u64 = 3;
 pub const LOG_KEEP_DENOMINATOR: u64 = 4;
 
-pub const DEFAULT_UPDATE_REPOSITORY: &str = "goshkow/Actify";
+pub const DEFAULT_UPDATE_REPOSITORY: &str = "peshk0v/Actify-rs";
+/// Репозиторий оригинала: старые конфиги указывали на него, но обновлять нужно форк.
+pub const LEGACY_UPDATE_REPOSITORY: &str = "goshkow/Actify";
 pub const ACTIFY_BUTTON_URL: &str = ORIGINAL_REPOSITORY;
 
 pub const FALLBACK_TITLE: &str = "Без названия";

@@ -15,10 +15,10 @@ fn rule(patterns: &'static [&'static str]) -> &'static Regex {
     // Паттерны статичны, поэтому компилируем один раз на набор.
     static CACHE: std::sync::Mutex<Vec<(&'static [&'static str], &'static Regex)>> =
         std::sync::Mutex::new(Vec::new());
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((_, compiled)) = cache.iter().find(|(key, _)| std::ptr::eq(*key, patterns)) {
-            return compiled;
-        }
+    if let Ok(cache) = CACHE.lock()
+        && let Some((_, compiled)) = cache.iter().find(|(key, _)| std::ptr::eq(*key, patterns))
+    {
+        return compiled;
     }
     let joined = patterns
         .iter()
@@ -159,8 +159,8 @@ pub fn infer_browser_video_platform(
     artist: &str,
     contextual: Option<Platform>,
 ) -> Option<Platform> {
-    if let Some(platform) = contextual {
-        if matches!(
+    if let Some(platform) = contextual
+        && matches!(
             platform,
             Platform::VkVideo
                 | Platform::Rutube
@@ -168,9 +168,9 @@ pub fn infer_browser_video_platform(
                 | Platform::Twitch
                 | Platform::Kick
                 | Platform::YouTube
-        ) {
-            return Some(platform);
-        }
+        )
+    {
+        return Some(platform);
     }
     let value = format!("{title} {artist}").to_lowercase();
     const RULES: [(&str, Platform); 7] = [

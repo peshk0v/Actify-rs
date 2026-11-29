@@ -1,0 +1,149 @@
+name: Release (manual)
+
+# Ручной релиз: Actions → Release (manual) → Run workflow → указать версию.
+# Версия не читается из Cargo.toml: введённое значение подставляется в Cargo.toml,
+# тег и артефакты, поэтому tag и содержимое сборки всегда совпадают.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version without the leading v (semver: 0.1.0 or 0.2.0-beta.1)"
+        required: true
+        default: "0.1.0"
+        type: string
+      prerelease:
+        description: "Mark the GitHub Release as a pre-release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build and publish Actify-rs ${{ inputs.version }}
+    runs-on: windows-latest
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate version and patch Cargo.toml
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = "${{ inputs.version }}".Trim().TrimStart('v')
+          if ($version -notmatch '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$') {
+            throw "Invalid semver input: '$version'"
+          }
+          "RELEASE_VERSION=$version" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+          $cargo = Get-Content -LiteralPath Cargo.toml -Raw
+          $updated = [regex]::Replace($cargo, '(?m)^version\s*=\s*"[^"]+"', "version = `"$version`"", 1)
+          if ($updated -eq $cargo -and $cargo -notmatch "(?m)^version\s*=\s*`"$([regex]::Escape($version))`"") {
+            throw "Could not patch the [package] version in Cargo.toml"
+          }
+          Set-Content -LiteralPath Cargo.toml -Value $updated -NoNewline -Encoding utf8
+
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($metadata.packages[0].version -ne $version) {
+            throw "Cargo.toml version mismatch: $($metadata.packages[0].version) != $version"
+          }
+          Write-Host "Building Actify-rs $version"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets --all-features -- -D warnings
+
+      - name: Tests
+        run: cargo test --all
+
+      - name: Build release binaries
+        run: cargo build --release --bins
+
+      - name: Sign binaries (optional)
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/sign-windows.ps1 -Files @('target\release\actify-rs.exe', 'target\release\actify-updater.exe')
+
+      - name: Install NSIS
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $nsis = Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe'
+          if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
+            choco install nsis --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco install nsis failed: $LASTEXITCODE" }
+          }
+          if (-not (Test-Path -LiteralPath $nsis -PathType Leaf)) {
+            throw "makensis not found at $nsis"
+          }
+
+      - name: Package portable ZIP and installer
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./scripts/package-portable.ps1 -Version $env:RELEASE_VERSION
+          ./scripts/build-installer.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Sign installer (optional)
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: ./scripts/sign-windows.ps1 -Files @("dist\Actify-rs-$env:RELEASE_VERSION-x64-Setup.exe")
+
+      - name: Write SHA-256 checksums
+        shell: pwsh
+        run: ./scripts/checksums.ps1
+
+      - name: Generate release notes
+        shell: pwsh
+        run: ./scripts/release-notes.ps1 -Version $env:RELEASE_VERSION
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: Actify-rs-${{ env.RELEASE_VERSION }}
+          if-no-files-found: error
+          path: |
+            dist/Actify-rs-${{ env.RELEASE_VERSION }}-x64-Setup.exe
+            dist/Actify-rs-${{ env.RELEASE_VERSION }}-win-x64-portable.zip
+            dist/checksums.txt
+            release-notes.md
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ env.RELEASE_VERSION }}
+          name: Actify-rs ${{ env.RELEASE_VERSION }}
+          target_commitish: ${{ github.sha }}
+          body_path: release-notes.md
+          prerelease: ${{ inputs.prerelease || contains(env.RELEASE_VERSION, '-') }}
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: |
+            dist/Actify-rs-${{ env.RELEASE_VERSION }}-x64-Setup.exe
+            dist/Actify-rs-${{ env.RELEASE_VERSION }}-win-x64-portable.zip
+            dist/checksums.txt

@@ -176,13 +176,11 @@ pub fn buttons_for(track: &Track, activity_url: Option<&str>, policy: &ButtonPol
     let mut buttons = Vec::with_capacity(MAX_BUTTONS);
     let visual = track.platform.is_video();
     let enabled = if visual { policy.watch } else { policy.listen };
-    if enabled {
-        if let Some(url) = activity_url.and_then(safe_activity_url) {
-            buttons.push(ActivityButton {
-                label: if visual { WATCH_LABEL } else { LISTEN_LABEL }.to_string(),
-                url,
-            });
-        }
+    if enabled && let Some(url) = activity_url.and_then(safe_activity_url) {
+        buttons.push(ActivityButton {
+            label: if visual { WATCH_LABEL } else { LISTEN_LABEL }.to_string(),
+            url,
+        });
     }
     if policy.share_actify && buttons.len() < MAX_BUTTONS {
         buttons.push(ActivityButton {

@@ -101,10 +101,9 @@ pub fn check_artwork_url(value: &str) -> Result<Url, ArtworkRejection> {
         url::Host::Ipv4(address) => Some(IpAddr::V4(address)),
         url::Host::Ipv6(address) => Some(IpAddr::V6(address)),
         url::Host::Domain(_) => None,
-    }) {
-        if let Some(rejection) = classify_ip(address) {
-            return Err(rejection);
-        }
+    }) && let Some(rejection) = classify_ip(address)
+    {
+        return Err(rejection);
     }
     if is_local_hostname(host) {
         return Err(ArtworkRejection::Loopback);
@@ -179,15 +178,13 @@ pub async fn validate_remote_artwork<F: Fetcher>(
         if usable {
             valid = head.ok() && (content_type.starts_with("image/") || has_image_extension(url));
         }
-        if !usable {
-            if let Ok(response) = http::get_range(fetcher, url).await {
-                let content_type = response
-                    .content_type
-                    .as_deref()
-                    .map(str::to_lowercase)
-                    .unwrap_or_default();
-                valid = response.ok() && (content_type.starts_with("image/") || has_image_extension(url));
-            }
+        if !usable && let Ok(response) = http::get_range(fetcher, url).await {
+            let content_type = response
+                .content_type
+                .as_deref()
+                .map(str::to_lowercase)
+                .unwrap_or_default();
+            valid = response.ok() && (content_type.starts_with("image/") || has_image_extension(url));
         }
     }
     cache.store(url, valid, now);

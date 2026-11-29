@@ -19,10 +19,10 @@ fn meta_patterns(property: &str) -> (&'static Regex, &'static Regex) {
     // раз и держим в кэше: иначе каждый разбор страницы утекал бы память.
     static CACHE: std::sync::Mutex<Vec<(String, &'static Regex, &'static Regex)>> =
         std::sync::Mutex::new(Vec::new());
-    if let Ok(cache) = CACHE.lock() {
-        if let Some((_, first, second)) = cache.iter().find(|(key, _, _)| key == property) {
-            return (first, second);
-        }
+    if let Ok(cache) = CACHE.lock()
+        && let Some((_, first, second)) = cache.iter().find(|(key, _, _)| key == property)
+    {
+        return (first, second);
     }
     let escaped = regex::escape(property);
     let first: &'static Regex = Box::leak(Box::new(

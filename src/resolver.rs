@@ -138,14 +138,13 @@ impl Resolver {
         let Some(track) = self.current.as_ref() else {
             return Decision::Hold;
         };
-        if track.paused {
-            if let Some(since) = self.paused_since {
-                if now >= since + PAUSED_AUTO_CLEAR {
-                    debug!(stage = "track.paused_expired", title = %track.title);
-                    self.reset();
-                    return Decision::Clear;
-                }
-            }
+        if track.paused
+            && let Some(since) = self.paused_since
+            && now >= since + PAUSED_AUTO_CLEAR
+        {
+            debug!(stage = "track.paused_expired", title = %track.title);
+            self.reset();
+            return Decision::Clear;
         }
         let enabled = config.is_platform_enabled(track.platform);
         let hidden = config.is_hidden(track);

@@ -121,10 +121,11 @@ mod tests {
     }
 
     #[test]
-    fn current_package_version_is_stable() {
-        let version = parse(env!("CARGO_PKG_VERSION")).expect("cargo version");
-        assert_eq!(version.major, 0);
-        assert!(!is_prerelease(env!("CARGO_PKG_VERSION")));
+    fn current_package_version_parses_and_roundtrips() {
+        let raw = env!("CARGO_PKG_VERSION");
+        let version = parse(raw).expect("cargo version");
+        assert_eq!(version.to_string(), raw);
+        assert_eq!(default_include_beta(raw), is_prerelease(raw));
     }
 
     #[test]

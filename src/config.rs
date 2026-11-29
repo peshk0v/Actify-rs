@@ -114,9 +114,14 @@ impl Config {
         domain_matches(site, &self.blocked_domains)
     }
 
+    /// Скрыта ли активность: точный ключ `platform\0title\0artist` или домен трека.
+    ///
+    /// Домен берётся из `site`, а если мост его не заполнил — из `source_url`,
+    /// иначе блокировка `music.yandex.ru` не сработает для части браузерных сессий.
     pub fn is_hidden(&self, track: &Track) -> bool {
         let key = track.activity_key();
-        self.hidden_activities.iter().any(|entry| entry == &key) || self.domain_blocked(track.site.as_deref())
+        self.hidden_activities.iter().any(|entry| entry == &key)
+            || self.domain_blocked(track_domain(track).as_deref())
     }
 
     pub fn normalize(&mut self) {
@@ -125,16 +130,11 @@ impl Config {
         }
         self.platforms_enabled = normalize_platform_map(std::mem::take(&mut self.platforms_enabled));
         self.blocked_domains = normalize_domains(std::mem::take(&mut self.blocked_domains));
-        self.hidden_activities = self
-            .hidden_activities
-            .drain(..)
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .collect();
+        self.hidden_activities = normalize_hidden_activities(std::mem::take(&mut self.hidden_activities));
         if self.update_repository.trim().is_empty() {
             self.update_repository = DEFAULT_UPDATE_REPOSITORY.to_string();
         } else {
-            self.update_repository = self.update_repository.trim().to_string();
+            self.update_repository = normalize_update_repository(&self.update_repository);
         }
     }
 
@@ -222,6 +222,15 @@ pub fn load_effective(primary: &Path, legacy: &Path) -> Result<LoadedConfig, Con
     loaded.path = primary.to_path_buf();
     Ok(loaded)
 }
+/// Приводит `updateRepository` к `owner/repo`; старый дефолт оригинала
+/// (`goshkow/Actify`) мигрирует на форк, иначе приложение обновлялось бы чужой сборкой.
+pub fn normalize_update_repository(value: &str) -> String {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case(crate::consts::LEGACY_UPDATE_REPOSITORY) {
+        return DEFAULT_UPDATE_REPOSITORY.to_string();
+    }
+    crate::updater::normalize_repository(trimmed).unwrap_or_else(|| DEFAULT_UPDATE_REPOSITORY.to_string())
+}
 
 fn normalize_platform_map(source: BTreeMap<String, bool>) -> BTreeMap<String, bool> {
     let mut normalized = BTreeMap::new();
@@ -233,51 +242,85 @@ fn normalize_platform_map(source: BTreeMap<String, bool>) -> BTreeMap<String, bo
     normalized
 }
 
-pub fn normalize_domain(value: &str) -> Option<String> {
-    let mut domain = value.trim().to_lowercase();
-    if let Some(rest) = domain
-        .strip_prefix("https://")
-        .or_else(|| domain.strip_prefix("http://"))
-    {
-        domain = rest.to_string();
-    }
-    if let Some(rest) = domain.strip_prefix("www.") {
-        domain = rest.to_string();
-    }
-    if let Some(position) = domain.find(['/', '?', '#']) {
-        domain.truncate(position);
-    }
-    let domain = domain.trim_end_matches('.').to_string();
-    if domain.is_empty() || !domain.contains('.') {
-        return None;
-    }
-    Some(domain)
-}
-
-pub fn normalize_domains(values: Vec<String>) -> Vec<String> {
+/// Ключ скрытой активности: ровно три непустые части, разделённые NUL.
+fn normalize_hidden_activities(values: Vec<String>) -> Vec<String> {
     let mut result: Vec<String> = Vec::new();
     for value in values {
-        if let Some(domain) = normalize_domain(&value) {
-            if !result.contains(&domain) {
-                result.push(domain);
-            }
+        let key = value.trim_matches('\u{0}').trim().to_string();
+        let parts: Vec<&str> = key.split('\u{0}').collect();
+        if parts.len() != 3 || parts.iter().any(|part| part.trim().is_empty()) {
+            continue;
+        }
+        if !result.contains(&key) {
+            result.push(key);
         }
     }
     result
 }
 
+pub fn normalize_domain(value: &str) -> Option<String> {
+    let mut candidate = value.trim().to_lowercase();
+    if candidate.is_empty() {
+        return None;
+    }
+    // Пользователь может вставить `*.example.com`, полный URL или `example.com/path`.
+    while let Some(rest) = candidate.strip_prefix("*.") {
+        candidate = rest.to_string();
+    }
+    let with_scheme = if candidate.contains("://") {
+        candidate.clone()
+    } else {
+        format!("https://{candidate}")
+    };
+    let url = url::Url::parse(&with_scheme).ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_lowercase();
+    if host.is_empty() {
+        return None;
+    }
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    if host.parse::<std::net::IpAddr>().is_ok() {
+        return Some(host);
+    }
+    // Домен без точки (`localhost`, мусор) блокировать опасно: он совпадёт слишком широко.
+    host.contains('.').then_some(host)
+}
+
+/// Нормализованный домен трека: `site`, иначе хост `source_url`.
+pub fn track_domain(track: &Track) -> Option<String> {
+    if let Some(domain) = track.site.as_deref().and_then(normalize_domain) {
+        return Some(domain);
+    }
+    let source = track.source_url.as_deref()?;
+    let url = url::Url::parse(source).ok()?;
+    let host = url.host_str()?.trim_end_matches('.').to_lowercase();
+    let host = host.strip_prefix("www.").unwrap_or(&host).to_string();
+    (!host.is_empty()).then_some(host)
+}
+
+pub fn normalize_domains(values: Vec<String>) -> Vec<String> {
+    let mut result: Vec<String> = Vec::new();
+    for value in values {
+        if let Some(domain) = normalize_domain(&value)
+            && !result.contains(&domain)
+        {
+            result.push(domain);
+        }
+    }
+    result
+}
+
+/// Матчинг домена: `site == domain || site.ends_with("." + domain)`.
 pub fn domain_matches(site: Option<&str>, blocked_domains: &[String]) -> bool {
     let Some(site) = site else {
         return false;
     };
-    let value = site.trim().to_lowercase();
-    if value.is_empty() {
+    let Some(value) = normalize_domain(site) else {
         return false;
-    }
-    let value = value.strip_prefix("www.").unwrap_or(&value).to_string();
-    blocked_domains
-        .iter()
-        .any(|domain| value == *domain || value.ends_with(&format!(".{domain}")))
+    };
+    blocked_domains.iter().any(|domain| {
+        let domain = domain.as_str();
+        value == domain || value.ends_with(&format!(".{domain}"))
+    })
 }
 
 #[cfg(test)]
@@ -322,7 +365,7 @@ mod tests {
         assert!(config.auto_check_updates);
         assert!(!config.include_beta_updates);
         assert!(!config.acrylic_backdrop);
-        assert_eq!(config.update_repository, "goshkow/Actify");
+        assert_eq!(config.update_repository, "peshk0v/Actify-rs");
         assert_eq!(config.language, None);
         assert!(config.blocked_domains.is_empty());
         assert!(config.hidden_activities.is_empty());
@@ -401,6 +444,37 @@ mod tests {
     }
 
     #[test]
+    fn domain_matching_accepts_urls_ports_and_wildcards() {
+        let domains = normalize_domains(vec![
+            "*.Example.COM".to_string(),
+            "https://www.kinopoisk.ru:443/films/1".to_string(),
+        ]);
+        assert_eq!(
+            domains,
+            vec!["example.com".to_string(), "kinopoisk.ru".to_string()]
+        );
+        assert!(domain_matches(
+            Some("https://music.example.com/watch?v=1"),
+            &domains
+        ));
+        assert!(domain_matches(Some("KINOPOISK.RU"), &domains));
+        assert!(!domain_matches(Some("www.example.org"), &domains));
+    }
+
+    #[test]
+    fn hidden_domain_falls_back_to_source_url_host() {
+        let config = Config {
+            blocked_domains: vec!["kinopoisk.ru".to_string()],
+            ..Config::default()
+        };
+        let mut track = sample_track(Platform::Kinopoisk, "Film", "Studio", None);
+        track.source_url = Some("https://www.kinopoisk.ru/film/1/".to_string());
+        assert!(config.is_hidden(&track));
+        track.source_url = Some("https://example.com/film/1/".to_string());
+        assert!(!config.is_hidden(&track));
+    }
+
+    #[test]
     fn hidden_activity_uses_platform_title_artist_key() {
         let mut config = Config::default();
         let track = sample_track(Platform::Spotify, "Song", "Artist", None);
@@ -410,6 +484,17 @@ mod tests {
         let blocked_by_site = sample_track(Platform::Yandex, "Song", "Artist", Some("music.yandex.ru"));
         config.blocked_domains = vec!["yandex.ru".to_string()];
         assert!(config.is_hidden(&blocked_by_site));
+    }
+
+    #[test]
+    fn legacy_update_repository_migrates_to_the_fork() {
+        assert_eq!(normalize_update_repository("goshkow/Actify"), "peshk0v/Actify-rs");
+        assert_eq!(
+            normalize_update_repository("https://github.com/peshk0v/Actify-rs"),
+            "peshk0v/Actify-rs"
+        );
+        assert_eq!(normalize_update_repository("someone/other"), "someone/other");
+        assert_eq!(normalize_update_repository("not a repo"), "peshk0v/Actify-rs");
     }
 
     #[test]

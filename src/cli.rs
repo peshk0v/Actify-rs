@@ -8,6 +8,10 @@ pub struct CliArgs {
     pub hidden: bool,
     pub version: bool,
     pub help: bool,
+    /// Служебный флаг установщика: включить автозапуск и выйти.
+    pub enable_autostart: bool,
+    /// Служебный флаг деинсталлятора: выключить автозапуск и выйти.
+    pub disable_autostart: bool,
     pub unknown: Vec<String>,
 }
 
@@ -29,6 +33,8 @@ where
             "--once" => parsed.once = true,
             "--diagnostics" => parsed.diagnostics = true,
             "--hidden" => parsed.hidden = true,
+            "--enable-autostart" => parsed.enable_autostart = true,
+            "--disable-autostart" => parsed.disable_autostart = true,
             "--version" | "-V" => parsed.version = true,
             "--help" | "-h" | "/?" => parsed.help = true,
             "" => {}
@@ -60,6 +66,8 @@ Actify-rs {APP_VERSION} — нативная переработка Actify на 
   --once          прочитать медиа-сессию один раз и вывести JSON, затем выйти
   --diagnostics   собрать диагностику (версия, SMTC, конфиг, Discord) и выйти
   --hidden        запуск без окна (для автозапуска в трее)
+  --enable-autostart   включить автозапуск и выйти (используется установщиком)
+  --disable-autostart  выключить автозапуск и выйти (используется деинсталлятором)
   --version, -V   вывести версию
   --help, -h      показать эту справку"
     )
@@ -95,6 +103,19 @@ mod tests {
         };
         assert_eq!(args.unknown, vec!["--nope".to_string()]);
         assert!(args.once);
+    }
+
+    #[test]
+    fn parses_autostart_service_flags() {
+        let Command::Run(args) = parse(["--enable-autostart"]) else {
+            panic!("expected run command");
+        };
+        assert!(args.enable_autostart);
+        assert!(!args.disable_autostart);
+        let Command::Run(args) = parse(["--disable-autostart"]) else {
+            panic!("expected run command");
+        };
+        assert!(args.disable_autostart);
     }
 
     #[test]

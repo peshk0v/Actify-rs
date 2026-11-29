@@ -203,12 +203,11 @@ impl PresenceManager {
             return true;
         }
         self.drop_client();
-        if self.discord_missing {
-            if let Some(checked) = self.checked_at {
-                if now < checked + DISCORD_RECONNECT_INTERVAL {
-                    return false;
-                }
-            }
+        if self.discord_missing
+            && let Some(checked) = self.checked_at
+            && now < checked + DISCORD_RECONNECT_INTERVAL
+        {
+            return false;
         }
         self.checked_at = Some(now);
         match (self.connector)(client_id) {
@@ -232,10 +231,10 @@ impl PresenceManager {
     }
 
     fn drop_client(&mut self) {
-        if let Some(mut client) = self.client.take() {
-            if client.is_open() {
-                let _ = client.clear_activity();
-            }
+        if let Some(mut client) = self.client.take()
+            && client.is_open()
+        {
+            let _ = client.clear_activity();
         }
         self.client_id = None;
         self.signature.clear();
@@ -335,12 +334,12 @@ impl PresenceManager {
     }
 
     pub fn tick(&mut self, now: Instant, options: PublishOptions) -> Option<Outcome> {
-        if let Some(client) = self.client.as_mut() {
-            if let Err(error) = client.poll() {
-                warn!(stage = "discord.connection_lost", error = %error);
-                self.mark_disconnected("соединение закрыто");
-                self.schedule_retry(now);
-            }
+        if let Some(client) = self.client.as_mut()
+            && let Err(error) = client.poll()
+        {
+            warn!(stage = "discord.connection_lost", error = %error);
+            self.mark_disconnected("соединение закрыто");
+            self.schedule_retry(now);
         }
         let due = self.next_attempt_at.is_some_and(|at| now >= at);
         if !due {

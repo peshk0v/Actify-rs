@@ -138,6 +138,8 @@ pub struct Strings {
     pub toast_disabled: &'static str,
     pub toast_save_error: &'static str,
     pub toast_hidden: &'static str,
+    pub toast_update_started: &'static str,
+    pub toast_update_failed: &'static str,
 
     pub discord_connected: &'static str,
     pub discord_unavailable: &'static str,
@@ -247,6 +249,8 @@ pub const RU: Strings = Strings {
     toast_disabled: "Настройка выключена",
     toast_save_error: "Не удалось изменить настройку",
     toast_hidden: "Активность больше не публикуется",
+    toast_update_started: "Обновление скачано — Actify-rs перезапустится",
+    toast_update_failed: "Не удалось установить обновление",
 
     discord_connected: "Discord подключён",
     discord_unavailable: "Discord недоступен",
@@ -356,6 +360,8 @@ pub const EN: Strings = Strings {
     toast_disabled: "Setting disabled",
     toast_save_error: "Could not change the setting",
     toast_hidden: "The activity is no longer published",
+    toast_update_started: "Update downloaded — Actify-rs will restart",
+    toast_update_failed: "Could not install the update",
 
     discord_connected: "Discord connected",
     discord_unavailable: "Discord unavailable",

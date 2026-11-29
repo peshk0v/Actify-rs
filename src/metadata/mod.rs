@@ -59,10 +59,10 @@ fn merge_media(target: &mut ResolvedMetadata, source: ResolvedMetadata) {
 /// Офлайн-фолбэк: только данные из снимка и поисковая ссылка.
 pub fn offline_metadata(track: &Track) -> ResolvedMetadata {
     let mut metadata = ResolvedMetadata::default();
-    if let Some(url) = track.source_url.as_deref().filter(|url| !url.trim().is_empty()) {
-        if track.platform == Platform::Browser || links::is_platform_source_url(track.platform, url) {
-            metadata.url = Some(url.to_string());
-        }
+    if let Some(url) = track.source_url.as_deref().filter(|url| !url.trim().is_empty())
+        && (track.platform == Platform::Browser || links::is_platform_source_url(track.platform, url))
+    {
+        metadata.url = Some(url.to_string());
     }
     if track.platform.is_development() {
         metadata.art = links::development_icon_url(track.platform).map(str::to_string);
@@ -119,15 +119,15 @@ impl MetadataResolver {
         }
         let mut value = self.resolve_uncached(fetcher, track).await;
         let confirmed = value.has_data();
-        if let Some(art) = value.art.clone() {
-            if !validate_remote_artwork(fetcher, &mut self.artwork, &art, now).await {
-                debug!(
-                    stage = "metadata.art_rejected_for_discord",
-                    platform = track.platform.key(),
-                    art = %art
-                );
-                value.art = None;
-            }
+        if let Some(art) = value.art.clone()
+            && !validate_remote_artwork(fetcher, &mut self.artwork, &art, now).await
+        {
+            debug!(
+                stage = "metadata.art_rejected_for_discord",
+                platform = track.platform.key(),
+                art = %art
+            );
+            value.art = None;
         }
         #[cfg(feature = "bing-fallback")]
         if value.art.is_none() {
@@ -232,10 +232,10 @@ impl MetadataResolver {
             }
             _ => {}
         }
-        if info.art.is_none() {
-            if let Some(best) = self.cross_provider(fetcher, track).await {
-                info = info.overlay(best);
-            }
+        if info.art.is_none()
+            && let Some(best) = self.cross_provider(fetcher, track).await
+        {
+            info = info.overlay(best);
         }
         info
     }
@@ -254,12 +254,11 @@ impl MetadataResolver {
             "https://itunes.apple.com/search?term={}&entity=song&limit=10",
             links::encode_component(query)
         );
-        if let Ok(response) = http::get(fetcher, &url).await {
-            if let Some(metadata) = providers::apple_metadata(&response.text(), &track.title, &track.artist) {
-                if metadata.art.is_some() {
-                    return Some(metadata);
-                }
-            }
+        if let Ok(response) = http::get(fetcher, &url).await
+            && let Some(metadata) = providers::apple_metadata(&response.text(), &track.title, &track.artist)
+            && metadata.art.is_some()
+        {
+            return Some(metadata);
         }
         let term = links::encode_component(&format!("{} {}", track.title, track.artist));
         let page = http::get_page(fetcher, &format!("https://music.apple.com/ru/search?term={term}"))
@@ -288,12 +287,10 @@ impl MetadataResolver {
             .source_url
             .as_deref()
             .filter(|url| links::is_platform_source_url(Platform::SoundCloud, url))
+            && let Ok(page) = http::get_page(fetcher, url).await
+            && let Some(resolved) = providers::soundcloud_page_metadata(&page.text(), url)
         {
-            if let Ok(page) = http::get_page(fetcher, url).await {
-                if let Some(resolved) = providers::soundcloud_page_metadata(&page.text(), url) {
-                    metadata = metadata.overlay(resolved);
-                }
-            }
+            metadata = metadata.overlay(resolved);
         }
         if metadata.art.is_some() {
             return Some(metadata);
@@ -328,17 +325,16 @@ impl MetadataResolver {
     }
 
     async fn video<F: Fetcher>(&self, fetcher: &F, track: &Track) -> Option<ResolvedMetadata> {
-        if track.platform.is_live() {
-            if let Some(url) = track.source_url.as_deref() {
-                if !links::is_platform_source_url(track.platform, url) {
-                    debug!(
-                        stage = "metadata.live_source_url_mismatch",
-                        platform = track.platform.key(),
-                        title = %track.title
-                    );
-                    return None;
-                }
-            }
+        if track.platform.is_live()
+            && let Some(url) = track.source_url.as_deref()
+            && !links::is_platform_source_url(track.platform, url)
+        {
+            debug!(
+                stage = "metadata.live_source_url_mismatch",
+                platform = track.platform.key(),
+                title = %track.title
+            );
+            return None;
         }
         let source_url = track
             .source_url
@@ -355,21 +351,19 @@ impl MetadataResolver {
         } else {
             page.final_url.clone()
         };
-        if track.platform == Platform::Rutube && page_url.to_lowercase().contains("/search/") {
-            if let Some(path) = html::rutube_video_path(&page.text()) {
-                if let Ok(base) = url::Url::parse("https://rutube.ru") {
-                    if let Ok(next) = base.join(&path) {
-                        if let Ok(second) = http::get_page(fetcher, next.as_str()).await {
-                            page_url = if second.final_url.trim().is_empty() {
-                                next.to_string()
-                            } else {
-                                second.final_url.clone()
-                            };
-                            page = second;
-                        }
-                    }
-                }
-            }
+        if track.platform == Platform::Rutube
+            && page_url.to_lowercase().contains("/search/")
+            && let Some(path) = html::rutube_video_path(&page.text())
+            && let Ok(base) = url::Url::parse("https://rutube.ru")
+            && let Ok(next) = base.join(&path)
+            && let Ok(second) = http::get_page(fetcher, next.as_str()).await
+        {
+            page_url = if second.final_url.trim().is_empty() {
+                next.to_string()
+            } else {
+                second.final_url.clone()
+            };
+            page = second;
         }
         providers::video_metadata(&page.text(), &page_url)
     }

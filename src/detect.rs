@@ -322,10 +322,11 @@ pub fn normalize_browser_url(value: &str) -> Option<String> {
     if candidate.is_empty() {
         return None;
     }
-    if let Ok(absolute) = Url::parse(candidate) {
-        if absolute.has_host() && matches!(absolute.scheme(), "http" | "https") {
-            return Some(absolute.to_string());
-        }
+    if let Ok(absolute) = Url::parse(candidate)
+        && absolute.has_host()
+        && matches!(absolute.scheme(), "http" | "https")
+    {
+        return Some(absolute.to_string());
     }
     if !bare_host_pattern().is_match(candidate) {
         return None;

@@ -41,6 +41,8 @@ pub struct CoreContext {
     pub loaded: LoadedConfig,
     pub service: Arc<UiService>,
     pub commands: Receiver<CommandEvent>,
+    /// Окно не показывается при старте (автозапуск): перезапуск после обновления тоже скрытый.
+    pub start_hidden: bool,
 }
 
 struct Runtime {
@@ -101,6 +103,7 @@ pub fn run(context: CoreContext) -> Result<(), String> {
         loaded,
         service,
         commands,
+        start_hidden,
     } = context;
     if loaded.origin != crate::config::ConfigOrigin::File
         && let Err(error) = loaded.config.save_atomic(&loaded.path)
@@ -127,12 +130,21 @@ pub fn run(context: CoreContext) -> Result<(), String> {
     let mut current: Option<CurrentView> = None;
     let mut last_status = Instant::now() - DISCORD_STATUS_INTERVAL;
     let mut running = true;
+    let mut pending_update: Option<crate::updater::UpdateInfo> = None;
     service.publish(Event::Discord(ui::DiscordState::default()));
     info!(stage = "app.started", version = APP_VERSION, path = %loaded.path.display());
 
     while running {
         while let Ok(command) = commands.try_recv() {
-            handle_command(command, &mut config, &service, &mut running);
+            handle_command(
+                command,
+                &mut config,
+                &service,
+                &mut running,
+                &paths,
+                &mut pending_update,
+                start_hidden,
+            );
             if !running {
                 break;
             }
@@ -267,11 +279,15 @@ fn details_from(track: &Track, resolved: &crate::metadata::providers::ResolvedMe
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_command(
     command: CommandEvent,
     config: &mut crate::config::Config,
     service: &Arc<UiService>,
     running: &mut bool,
+    paths: &AppPaths,
+    pending_update: &mut Option<crate::updater::UpdateInfo>,
+    start_hidden: bool,
 ) {
     let locale = service.locale();
     match command {
@@ -331,13 +347,85 @@ fn handle_command(
         CommandEvent::OpenUrl(url) => open_url(&url),
         CommandEvent::CheckUpdates => {
             service.publish(Event::update(UpdateStatus::Checking));
-            let status = check_updates(config);
-            service.publish(Event::update(status));
+            match check_updates(config) {
+                Ok(Some(info)) => {
+                    info!(
+                        stage = "update.available",
+                        version = %info.version,
+                        beta = info.prerelease
+                    );
+                    service.publish(Event::update(UpdateStatus::Available {
+                        latest: info.version.clone(),
+                        notes: info.notes.clone(),
+                    }));
+                    *pending_update = Some(info);
+                }
+                Ok(None) => {
+                    info!(stage = "update.up_to_date", version = APP_VERSION);
+                    *pending_update = None;
+                    service.publish(Event::update(UpdateStatus::UpToDate));
+                }
+                Err(error) => {
+                    warn!(stage = "update.check_failed", error = %error);
+                    *pending_update = None;
+                    service.publish(Event::update(UpdateStatus::Unavailable));
+                    service.toast(ui::strings::strings(locale).toast_update_failed.to_string());
+                }
+            }
         }
         CommandEvent::ApplyUpdate => {
-            service.publish(Event::update(UpdateStatus::Unavailable));
+            let Some(info) = pending_update.clone() else {
+                warn!(stage = "update.apply_without_info");
+                service.publish(Event::update(UpdateStatus::Unavailable));
+                service.toast(ui::strings::strings(locale).toast_update_failed.to_string());
+                return;
+            };
+            service.publish(Event::update(UpdateStatus::Installing));
+            match install_update(&info, paths, start_hidden) {
+                Ok(()) => {
+                    service.toast(ui::strings::strings(locale).toast_update_started.to_string());
+                    // Сначала выходим, затем helper заменяет файлы и перезапускает приложение.
+                    *running = false;
+                }
+                Err(error) => {
+                    warn!(stage = "update.apply_failed", error = %error);
+                    service.publish(Event::update(UpdateStatus::Unavailable));
+                    service.toast(ui::strings::strings(locale).toast_update_failed.to_string());
+                }
+            }
         }
     }
+}
+
+/// Проверка обновлений через GitHub Releases (`Ok(None)` — уже актуально).
+fn check_updates(
+    config: &crate::config::Config,
+) -> Result<Option<crate::updater::UpdateInfo>, crate::updater::UpdateError> {
+    crate::updater::check_for_updates(
+        &config.update_repository,
+        config.include_beta_updates,
+        APP_VERSION,
+    )
+}
+
+/// Скачивание, проверка SHA-256 и запуск отдельного helper-процесса.
+fn install_update(
+    info: &crate::updater::UpdateInfo,
+    paths: &AppPaths,
+    start_hidden: bool,
+) -> Result<(), String> {
+    let current_exe =
+        std::env::current_exe().map_err(|error| format!("не удалось определить путь к exe: {error}"))?;
+    let log_file = paths.app_data.join("updater.log");
+    let options = crate::updater::PrepareOptions {
+        current_exe: &current_exe,
+        temp_root: &paths.temp_dir,
+        log_file: &log_file,
+        helper: None,
+        restart_hidden: start_hidden,
+    };
+    let plan = crate::updater::prepare_update(info, options).map_err(|error| error.to_string())?;
+    crate::updater::spawn_helper(&plan).map_err(|error| error.to_string())
 }
 
 fn hide_activity(scope: &str, track: &NowPlayingView, config: &mut crate::config::Config) {
@@ -369,10 +457,17 @@ fn save(config: &crate::config::Config, service: &Arc<UiService>) {
 }
 
 fn apply_autostart(config: &crate::config::Config) {
-    let exe = std::env::current_exe()
-        .map(|path| path.display().to_string())
-        .unwrap_or_default();
-    crate::windows::autostart::apply(config.launch_at_startup, &exe, config.launch_in_tray_at_startup);
+    let exe = crate::windows::autostart::target_executable();
+    if exe.as_os_str().is_empty() {
+        warn!(stage = "autostart.exe_unknown");
+        return;
+    }
+    crate::windows::autostart::prune_stale();
+    crate::windows::autostart::apply(
+        config.launch_at_startup,
+        &exe.to_string_lossy(),
+        config.launch_in_tray_at_startup,
+    );
 }
 
 fn open_url(url: &str) {
@@ -388,12 +483,6 @@ fn open_url(url: &str) {
     unsafe {
         ShellExecuteW(None, &operation, &target, None, None, SW_SHOWNORMAL);
     }
-}
-
-/// Проверка обновлений: источник GitHub подключится на Этапе 4.
-fn check_updates(config: &crate::config::Config) -> UpdateStatus {
-    let _ = config;
-    UpdateStatus::Unavailable
 }
 
 /// Опции публикации Discord из конфига.
@@ -451,6 +540,7 @@ pub fn run_with_ui(paths: AppPaths, loaded: LoadedConfig, hidden: bool) -> Resul
         loaded,
         service: Arc::clone(&service),
         commands: receiver,
+        start_hidden,
     };
     let core = std::thread::Builder::new()
         .name("actify-core".to_string())
@@ -526,8 +616,12 @@ mod tests {
     }
 
     #[test]
-    fn update_check_without_source_reports_unavailable() {
-        assert_eq!(check_updates(&Config::default()), UpdateStatus::Unavailable);
+    fn update_check_with_invalid_repository_reports_error() {
+        let config = Config {
+            update_repository: "not a repo".to_string(),
+            ..Config::default()
+        };
+        assert!(check_updates(&config).is_err());
     }
 
     #[test]

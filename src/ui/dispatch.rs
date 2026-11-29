@@ -225,6 +225,7 @@ pub fn update_status_label(status: &UpdateStatus) -> &'static str {
         UpdateStatus::Idle => "idle",
         UpdateStatus::Checking => "checking",
         UpdateStatus::Available { .. } => "available",
+        UpdateStatus::Installing => "installing",
         UpdateStatus::UpToDate => "up-to-date",
         UpdateStatus::Unavailable => "unavailable",
     }
@@ -270,6 +271,7 @@ mod tests {
             "available"
         );
         assert_eq!(update_status_label(&UpdateStatus::UpToDate), "up-to-date");
+        assert_eq!(update_status_label(&UpdateStatus::Installing), "installing");
     }
 
     #[test]

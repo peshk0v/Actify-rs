@@ -63,10 +63,10 @@ impl PollerHandle {
 
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        if let Some(handle) = self.thread.take() {
-            if handle.join().is_err() {
-                warn!(stage = "smtc.poller_panicked");
-            }
+        if let Some(handle) = self.thread.take()
+            && handle.join().is_err()
+        {
+            warn!(stage = "smtc.poller_panicked");
         }
     }
 }
@@ -464,11 +464,12 @@ pub fn normalize_metadata(
     if platform.is_video() {
         artist = String::new();
     }
-    if platform == Platform::Apple && album.is_empty() {
-        if let Some((left, right)) = split_apple_artist(&artist) {
-            artist = left;
-            album = right;
-        }
+    if platform == Platform::Apple
+        && album.is_empty()
+        && let Some((left, right)) = split_apple_artist(&artist)
+    {
+        artist = left;
+        album = right;
     }
     if artist.is_empty() && !platform.is_video() {
         artist = FALLBACK_ARTIST.to_string();
@@ -479,13 +480,13 @@ pub fn normalize_metadata(
 
 fn split_apple_artist(artist: &str) -> Option<(String, String)> {
     for separator in [" — ", " - "] {
-        if let Some(position) = artist.find(separator) {
-            if position > 0 {
-                let left = artist[..position].trim().to_string();
-                let right = artist[position + separator.len()..].trim().to_string();
-                if !left.is_empty() && !right.is_empty() {
-                    return Some((left, right));
-                }
+        if let Some(position) = artist.find(separator)
+            && position > 0
+        {
+            let left = artist[..position].trim().to_string();
+            let right = artist[position + separator.len()..].trim().to_string();
+            if !left.is_empty() && !right.is_empty() {
+                return Some((left, right));
             }
         }
     }
@@ -531,10 +532,10 @@ impl PollerWatchdog {
             Ok(guard) => guard,
             Err(poisoned) => poisoned.into_inner(),
         };
-        if let Some(previous) = *last_restart {
-            if now.saturating_duration_since(previous) < SMTC_RESTART_COOLDOWN {
-                return false;
-            }
+        if let Some(previous) = *last_restart
+            && now.saturating_duration_since(previous) < SMTC_RESTART_COOLDOWN
+        {
+            return false;
         }
         *last_restart = Some(now);
         true

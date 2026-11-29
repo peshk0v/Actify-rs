@@ -24,6 +24,7 @@ pub mod presence;
 pub mod resolver;
 pub mod single_instance;
 pub mod ui;
+pub mod updater;
 pub mod version;
 pub mod windows;
 
@@ -83,6 +84,9 @@ fn run_command(args: cli::CliArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    if args.enable_autostart || args.disable_autostart {
+        return run_autostart_toggle(loaded, args.enable_autostart);
+    }
     if args.diagnostics {
         return run_diagnostics(&loaded);
     }
@@ -281,6 +285,33 @@ fn run_diagnostics(loaded: &config::LoadedConfig) -> ExitCode {
             eprintln!("Actify-rs: {error}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// Служебный режим установщика/деинсталлятора: изменить автозапуск и выйти.
+///
+/// Установщик не умеет безопасно править JSON-конфиг, поэтому вызывает
+/// `actify-rs.exe --enable-autostart` уже после копирования файлов.
+fn run_autostart_toggle(loaded: config::LoadedConfig, enabled: bool) -> ExitCode {
+    let mut config = loaded.config;
+    config.launch_at_startup = enabled;
+    config.launch_in_tray_at_startup = enabled;
+    if let Err(error) = config.save_atomic(&loaded.path) {
+        eprintln!(
+            "Actify-rs: не удалось сохранить конфиг {}: {error}",
+            loaded.path.display()
+        );
+        return ExitCode::from(1);
+    }
+    let exe = windows::autostart::target_executable();
+    let exe = exe.to_string_lossy();
+    let hidden = enabled;
+    if windows::autostart::apply(enabled, &exe, hidden) {
+        info!(stage = "autostart.toggled", enabled, exe = %exe);
+        ExitCode::SUCCESS
+    } else {
+        eprintln!("Actify-rs: не удалось изменить автозапуск для {exe}");
+        ExitCode::from(1)
     }
 }
 

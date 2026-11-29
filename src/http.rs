@@ -234,10 +234,10 @@ pub(crate) mod testing {
                 .responses
                 .lock()
                 .map_err(|_| HttpError::Transport("poisoned mock".to_string()))?;
-            if let Some((expected, response)) = queue.pop_front() {
-                if expected == url {
-                    return Ok(response);
-                }
+            if let Some((expected, response)) = queue.pop_front()
+                && expected == url
+            {
+                return Ok(response);
             }
             Err(HttpError::Transport("not mocked".to_string()))
         }

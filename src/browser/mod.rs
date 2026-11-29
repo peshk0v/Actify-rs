@@ -237,10 +237,10 @@ pub fn track_window_title(
         if *score < best.1 - AMBIGUITY_MARGIN {
             continue;
         }
-        if let Some(platform) = provider_platform(*platform) {
-            if !ambiguous.contains(&platform) {
-                ambiguous.push(platform);
-            }
+        if let Some(platform) = provider_platform(*platform)
+            && !ambiguous.contains(&platform)
+        {
+            ambiguous.push(platform);
         }
     }
     if ambiguous.len() > 1 {
@@ -267,38 +267,39 @@ pub fn browser_context_for_track(
         return String::new();
     }
     let cached = cached_context.map(str::trim).unwrap_or_default();
-    if is_preferred && preferred_handle != 0 {
-        if let Some(preferred) = windows.iter().find(|window| window.handle == preferred_handle) {
-            let window_score = window_track_score(&preferred.title, title, artist, album);
-            let tab_score = preferred
-                .tabs
-                .iter()
-                .map(|tab| window_track_score(tab, title, artist, album))
-                .max()
-                .unwrap_or(0);
-            let preferred_tab = preferred.tabs.first().map(String::as_str).unwrap_or("");
-            let preferred_context = format!("{} {} {}", preferred.url, preferred.title, preferred_tab);
-            let preferred_context = preferred_context.trim();
-            let preferred_platform = platform_from_source("chrome.exe", preferred_context);
-            if window_score.max(tab_score) >= FOREGROUND_MATCH_THRESHOLD
-                && provider_platform(preferred_platform).is_some()
-            {
-                return preferred_context.to_string();
-            }
-            let looks_like_music = !artist.trim().is_empty() || !album.trim().is_empty();
-            let preferred_is_video = is_video_browser_context(preferred_context);
-            let preferred_is_music = is_music_browser_context(preferred_context);
-            if provider_platform(preferred_platform).is_some()
-                && ((!looks_like_music && !preferred_is_music) || (looks_like_music && !preferred_is_video))
-            {
-                return preferred_context.to_string();
-            }
-            return if cached.is_empty() {
-                String::new()
-            } else {
-                cached.to_string()
-            };
+    if is_preferred
+        && preferred_handle != 0
+        && let Some(preferred) = windows.iter().find(|window| window.handle == preferred_handle)
+    {
+        let window_score = window_track_score(&preferred.title, title, artist, album);
+        let tab_score = preferred
+            .tabs
+            .iter()
+            .map(|tab| window_track_score(tab, title, artist, album))
+            .max()
+            .unwrap_or(0);
+        let preferred_tab = preferred.tabs.first().map(String::as_str).unwrap_or("");
+        let preferred_context = format!("{} {} {}", preferred.url, preferred.title, preferred_tab);
+        let preferred_context = preferred_context.trim();
+        let preferred_platform = platform_from_source("chrome.exe", preferred_context);
+        if window_score.max(tab_score) >= FOREGROUND_MATCH_THRESHOLD
+            && provider_platform(preferred_platform).is_some()
+        {
+            return preferred_context.to_string();
         }
+        let looks_like_music = !artist.trim().is_empty() || !album.trim().is_empty();
+        let preferred_is_video = is_video_browser_context(preferred_context);
+        let preferred_is_music = is_music_browser_context(preferred_context);
+        if provider_platform(preferred_platform).is_some()
+            && ((!looks_like_music && !preferred_is_music) || (looks_like_music && !preferred_is_video))
+        {
+            return preferred_context.to_string();
+        }
+        return if cached.is_empty() {
+            String::new()
+        } else {
+            cached.to_string()
+        };
     }
     if !cached.is_empty() {
         return cached.to_string();
@@ -315,28 +316,28 @@ pub fn browser_context_for_track(
         })
         .filter(|(_, _, score, _)| *score > 0)
         .collect();
-    if let Some(best) = tab_matches.iter().max_by_key(|(_, _, score, _)| *score) {
-        if !best.1.trim().is_empty() {
-            let mut ambiguous: Vec<Platform> = Vec::new();
-            for (_, _, score, platform) in &tab_matches {
-                if *score < best.2 - AMBIGUITY_MARGIN {
-                    continue;
-                }
-                if let Some(platform) = provider_platform(*platform) {
-                    if !ambiguous.contains(&platform) {
-                        ambiguous.push(platform);
-                    }
-                }
+    if let Some(best) = tab_matches.iter().max_by_key(|(_, _, score, _)| *score)
+        && !best.1.trim().is_empty()
+    {
+        let mut ambiguous: Vec<Platform> = Vec::new();
+        for (_, _, score, platform) in &tab_matches {
+            if *score < best.2 - AMBIGUITY_MARGIN {
+                continue;
             }
-            if ambiguous.len() > 1 {
-                return String::new();
+            if let Some(platform) = provider_platform(*platform)
+                && !ambiguous.contains(&platform)
+            {
+                ambiguous.push(platform);
             }
-            let window_score = window_track_score(&best.0.title, title, artist, album);
-            if window_score >= best.2 && !best.0.url.trim().is_empty() {
-                return format!("{} {}", best.0.url, best.1).trim().to_string();
-            }
-            return best.1.clone();
         }
+        if ambiguous.len() > 1 {
+            return String::new();
+        }
+        let window_score = window_track_score(&best.0.title, title, artist, album);
+        if window_score >= best.2 && !best.0.url.trim().is_empty() {
+            return format!("{} {}", best.0.url, best.1).trim().to_string();
+        }
+        return best.1.clone();
     }
 
     let title_matches: Vec<(&BrowserWindow, i32, Option<Platform>)> = windows
@@ -356,10 +357,10 @@ pub fn browser_context_for_track(
         if *score < best.1 - AMBIGUITY_MARGIN {
             continue;
         }
-        if let Some(platform) = provider_platform(*platform) {
-            if !ambiguous.contains(&platform) {
-                ambiguous.push(platform);
-            }
+        if let Some(platform) = provider_platform(*platform)
+            && !ambiguous.contains(&platform)
+        {
+            ambiguous.push(platform);
         }
     }
     if ambiguous.len() > 1 {

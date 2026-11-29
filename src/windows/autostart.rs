@@ -11,6 +11,7 @@ use ::windows::Win32::System::Registry::{
     REG_VALUE_TYPE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use ::windows::core::HSTRING;
+use std::path::{Path, PathBuf};
 use tracing::{debug, info, warn};
 
 /// Значение, которое пишет Actify-rs.
@@ -93,39 +94,98 @@ pub fn command_line(exe: &str, hidden: bool) -> String {
     command
 }
 
-/// Включает или выключает автозапуск. Возвращает `true`, если значение записано.
+/// Разобранное значение `Run`: путь и флаг `--hidden`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunEntry {
+    pub exe: String,
+    pub hidden: bool,
+}
+
+/// Разбирает команду из реестра. Кавычки обязательны для путей с пробелами.
+pub fn describe(value: &str) -> Option<RunEntry> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (exe, args) = if let Some(rest) = trimmed.strip_prefix('"') {
+        let end = rest.find('"')?;
+        let exe = &rest[..end];
+        let args = rest[end + 1..].trim();
+        (exe, args)
+    } else {
+        match trimmed.split_once(char::is_whitespace) {
+            Some((exe, args)) => (exe, args.trim()),
+            None => (trimmed, ""),
+        }
+    };
+    if exe.is_empty() {
+        return None;
+    }
+    Some(RunEntry {
+        exe: exe.to_string(),
+        hidden: args
+            .split_whitespace()
+            .any(|arg| arg.eq_ignore_ascii_case("--hidden")),
+    })
+}
+
+/// Совпадает ли значение с ожидаемым путём и режимом (пути Windows регистронезависимы).
+pub fn points_to(value: &str, exe: &str, hidden: bool) -> bool {
+    describe(value).is_some_and(|entry| entry.exe.eq_ignore_ascii_case(exe.trim()) && entry.hidden == hidden)
+}
+
+/// Portable-сборка сообщает свой путь через `PORTABLE_EXECUTABLE_FILE`;
+/// автозапуск должен указывать на неё, а не на распакованный temp-файл.
+pub fn target_executable() -> PathBuf {
+    std::env::var_os("PORTABLE_EXECUTABLE_FILE")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::current_exe().ok())
+        .unwrap_or_default()
+}
+
+/// Включает или выключает автозапуск. Возвращает `true`, если итоговое состояние верное.
 pub fn apply(enabled: bool, exe: &str, hidden: bool) -> bool {
+    let Some(exe) = sanitized_exe(exe.trim()) else {
+        warn!(stage = "autostart.invalid_exe", exe = exe);
+        return false;
+    };
     let Some(key) = open_run_key(KEY_SET_VALUE | KEY_QUERY_VALUE) else {
         warn!(stage = "autostart.key_unavailable");
         return false;
     };
-    let mut wrote = true;
-    if enabled {
-        for legacy in LEGACY_RUN_VALUES {
-            if delete_value(key, legacy) {
-                info!(stage = "autostart.legacy_removed", name = legacy);
-            }
+
+    // Legacy-сборки оставляли несколько записей; чистим их всегда, но только свои имена.
+    for legacy in LEGACY_RUN_VALUES {
+        if delete_value(key, legacy) {
+            info!(stage = "autostart.legacy_removed", name = legacy);
         }
-        if exe.trim().is_empty() || !std::path::Path::new(exe).exists() {
+    }
+
+    let mut ok = true;
+    if enabled {
+        if !Path::new(exe).is_file() {
             warn!(stage = "autostart.exe_missing", exe = exe);
-            wrote = false;
+            delete_value(key, RUN_VALUE);
+            ok = false;
         } else {
-            wrote = write_value(key, RUN_VALUE, &command_line(exe, hidden));
-            if !wrote {
+            let command = command_line(exe, hidden);
+            if !write_value(key, RUN_VALUE, &command) {
                 warn!(stage = "autostart.write_failed", name = RUN_VALUE);
+                ok = false;
+            } else if !read_value(key, RUN_VALUE).is_some_and(|value| points_to(&value, exe, hidden)) {
+                warn!(stage = "autostart.verify_failed", name = RUN_VALUE);
+                ok = false;
             }
         }
     } else {
-        for legacy in LEGACY_RUN_VALUES {
-            delete_value(key, legacy);
-        }
         delete_value(key, RUN_VALUE);
         debug!(stage = "autostart.disabled");
     }
     unsafe {
         let _ = RegCloseKey(key);
     }
-    wrote
+    ok
 }
 
 /// Строка автозапуска, если она есть.
@@ -138,14 +198,42 @@ pub fn current() -> Option<String> {
     value
 }
 
-/// `true`, если автозапуск уже включён и указывает на `exe`.
-pub fn matches(exe: &str) -> bool {
-    current().is_some_and(|value| value.contains(exe))
+/// `true`, если автозапуск уже включён и указывает на `exe` с нужным режимом.
+pub fn matches(exe: &str, hidden: bool) -> bool {
+    current().is_some_and(|value| points_to(&value, exe, hidden))
 }
 
-/// Экранирование не нужно: путь передаётся в кавычках, но кавычки внутри пути запрещены.
+/// Удаляет устаревшую запись, если exe больше не существует.
+pub fn prune_stale() -> bool {
+    let Some(value) = current() else {
+        return false;
+    };
+    let Some(entry) = describe(&value) else {
+        return false;
+    };
+    if Path::new(&entry.exe).is_file() {
+        return false;
+    }
+    let Some(key) = open_run_key(KEY_SET_VALUE) else {
+        return false;
+    };
+    let removed = delete_value(key, RUN_VALUE);
+    unsafe {
+        let _ = RegCloseKey(key);
+    }
+    if removed {
+        info!(stage = "autostart.stale_removed", exe = %entry.exe);
+    }
+    removed
+}
+
+/// Кавычки внутри пути запрещены: значение реестра иначе станет некорректным.
 pub fn sanitized_exe(exe: &str) -> Option<&str> {
-    if exe.contains('"') { None } else { Some(exe) }
+    if exe.trim().is_empty() || exe.contains('"') || exe.contains('\0') {
+        None
+    } else {
+        Some(exe.trim())
+    }
 }
 
 #[cfg(test)]
@@ -168,6 +256,39 @@ mod tests {
     fn exe_paths_with_quotes_are_rejected() {
         assert!(sanitized_exe(r"C:\ok\actify-rs.exe").is_some());
         assert!(sanitized_exe("C:\\bad\"path.exe").is_none());
+        assert!(sanitized_exe("   ").is_none());
+        assert!(sanitized_exe("C:\\nul\0path.exe").is_none());
+    }
+
+    #[test]
+    fn registry_value_is_parsed_back() {
+        let value = command_line(r"C:\Program Files\Actify-rs\actify-rs.exe", true);
+        assert_eq!(
+            describe(&value),
+            Some(RunEntry {
+                exe: r"C:\Program Files\Actify-rs\actify-rs.exe".to_string(),
+                hidden: true,
+            })
+        );
+        assert!(points_to(
+            &value,
+            r"c:\program files\actify-rs\ACTIFY-RS.EXE",
+            true
+        ));
+        assert!(!points_to(
+            &value,
+            r"C:\Program Files\Actify-rs\actify-rs.exe",
+            false
+        ));
+    }
+
+    #[test]
+    fn unquoted_and_legacy_values_are_understood() {
+        let entry = describe(r"C:\Actify\Actify.exe").expect("entry");
+        assert_eq!(entry.exe, r"C:\Actify\Actify.exe");
+        assert!(!entry.hidden);
+        assert!(describe("\"\"").is_none());
+        assert!(describe("   ").is_none());
     }
 
     #[test]
