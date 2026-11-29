@@ -15,7 +15,7 @@ use tracing::{info, warn};
 use crate::config::LoadedConfig;
 use crate::consts::APP_VERSION;
 use crate::latest::{Latest, Waited};
-use crate::metadata::MetadataResolver;
+use crate::metadata::worker::MetadataWorker;
 use crate::model::{MediaSnapshot, Track, now_unix_ms};
 use crate::paths::AppPaths;
 use crate::presence::ipc::DEFAULT_PIPE_PREFIX;
@@ -88,9 +88,24 @@ struct MediaDetails {
     album: Option<String>,
 }
 
+impl MediaDetails {
+    fn from_resolved(resolved: crate::metadata::providers::ResolvedMetadata) -> Self {
+        Self {
+            url: resolved.url,
+            art: resolved.art,
+            album: resolved.album,
+        }
+    }
+
+    fn has_data(&self) -> bool {
+        self.art.is_some() || self.url.is_some() || self.album.is_some()
+    }
+}
+
 struct CurrentView {
     view: NowPlayingView,
     details: MediaDetails,
+    resolved: bool,
     resolved_at: Option<Instant>,
     resolution_key: String,
     last_sent: Instant,
@@ -125,7 +140,7 @@ pub fn run(context: CoreContext) -> Result<(), String> {
     let mut watchdog = PollerWatchdog::new(poller.heartbeat());
     let mut resolver = Resolver::new();
     let mut runtime = Runtime::new();
-    let mut metadata = MetadataResolver::new();
+    let mut metadata = MetadataWorker::new();
     let mut seen_version = slot.version();
     let mut current: Option<CurrentView> = None;
     let mut last_status = Instant::now() - DISCORD_STATUS_INTERVAL;
@@ -178,6 +193,28 @@ pub fn run(context: CoreContext) -> Result<(), String> {
             runtime.presence.clear(now, "smtc_restarted");
         }
 
+        // Метаданные приходят из фонового потока: сначала забираем результат,
+        // затем обогащаем им текущий трек, чтобы Discord получил обложку.
+        if let Some(result) = metadata.poll() {
+            let matches_current = resolver
+                .current()
+                .is_some_and(|track| crate::metadata::metadata_key(track) == result.key);
+            if matches_current {
+                resolver.apply_enrichment(
+                    result.details.art.clone(),
+                    result.details.url.clone(),
+                    result.details.album.clone(),
+                );
+            }
+            if let Some(entry) = current.as_mut()
+                && entry.resolution_key == result.key
+            {
+                entry.details = MediaDetails::from_resolved(result.details);
+                entry.resolved = true;
+                entry.resolved_at = Some(now);
+            }
+        }
+
         current = update_view(
             current,
             resolver.current(),
@@ -215,7 +252,7 @@ fn update_view(
     current: Option<CurrentView>,
     track: Option<&Track>,
     config: &crate::config::Config,
-    metadata: &mut MetadataResolver,
+    metadata: &mut MetadataWorker,
     service: &Arc<UiService>,
     snapshot_changed: bool,
     now: Instant,
@@ -229,6 +266,7 @@ fn update_view(
     let mut entry = current.unwrap_or_else(|| CurrentView {
         view: NowPlayingView::from_track(track, now),
         details: MediaDetails::default(),
+        resolved: false,
         resolved_at: None,
         resolution_key: String::new(),
         last_sent: now,
@@ -236,6 +274,7 @@ fn update_view(
     let same_session = entry.view.platform == track.platform
         && entry.view.title == track.title
         && entry.view.artist == track.artist;
+    let previous_art = entry.view.artwork_url.clone();
     let known_album = std::mem::take(&mut entry.view.album);
     entry.view = NowPlayingView::from_track(track, now);
     if entry.view.album.trim().is_empty() && same_session {
@@ -243,26 +282,54 @@ fn update_view(
     }
 
     let key = crate::metadata::metadata_key(track);
+    if entry.resolution_key != key {
+        entry.resolution_key = key.clone();
+        entry.details = MediaDetails::default();
+        entry.resolved = false;
+        entry.resolved_at = None;
+    }
     let stale = entry
         .resolved_at
-        .map(|at| now.saturating_duration_since(at) >= METADATA_RETRY)
+        .map(|at| {
+            let ttl = if entry.details.has_data() {
+                crate::metadata::METADATA_TTL_SUCCESS
+            } else {
+                METADATA_RETRY
+            };
+            now.saturating_duration_since(at) >= ttl
+        })
         .unwrap_or(true);
-    if entry.resolution_key != key || stale {
-        let resolved = metadata.resolve_blocking(track, now);
-        entry.details = details_from(track, &resolved);
-        entry.resolution_key = key;
-        entry.resolved_at = Some(now);
+    if stale && !metadata.is_busy() {
+        metadata.request(key, track.clone());
     }
+
+    // Пока провайдер не ответил, показываем офлайн-фолбэк (поисковая ссылка,
+    // иконка IDE). Ответ провайдера дополняет его, а не заменяет.
+    let offline = details_from(track, &crate::metadata::offline_metadata(track));
+    entry.details = MediaDetails {
+        url: entry.details.url.clone().or(offline.url),
+        art: entry.details.art.clone().or(offline.art),
+        album: entry.details.album.clone().or(offline.album),
+    };
     if entry.view.album.trim().is_empty()
         && let Some(album) = entry.details.album.clone()
     {
         entry.view.album = album;
     }
-    entry.view.artwork_url = entry.details.art.clone();
+    // SMTC thumbnail — локальный `file://`: Discord его не принимает, но UI
+    // показывает обложку даже без сети.
+    entry.view.artwork_url = entry.details.art.clone().or_else(|| {
+        track
+            .artwork_url
+            .clone()
+            .filter(|value| value.starts_with("file://"))
+    });
     entry.view.url = entry.details.url.clone();
+    let art_changed = previous_art != entry.view.artwork_url;
 
     let visible = config.is_platform_enabled(track.platform) && !config.is_hidden(track);
-    let due = snapshot_changed || !same_session || entry.last_sent.elapsed() >= PROGRESS_RESEND;
+    let due =
+        snapshot_changed || !same_session || art_changed || entry.last_sent.elapsed() >= PROGRESS_RESEND;
     if visible && due {
         entry.last_sent = now;
         service.publish(Event::now_playing(entry.view.clone()));

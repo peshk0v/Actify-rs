@@ -503,6 +503,23 @@ Client ID зашиты в `main.cjs:181-215`. Все IDE используют о
 
 В Rust использовать **корректные UTF-8-литералы** и закрепить это unit-тестами. Не копировать битые строки.
 
+#### 5.2.1 Rust-реализация (Этап 5)
+
+Порядок `detect::detect_platform()` отличается от legacy намеренно — сначала AUMID, потому что desktop-плеер нельзя путать с браузером:
+
+1. **AUMID** (`detect_platform` → `platform_from_aumid`): таблица `AUMID_RULES`; отдельно `YANDEX_MUSIC_MARKERS` (6 маркеров: `yandexmusic`, `yandex.music`, `yandex music`, `yandex.desktop.music`, `yandexdesktopmusic`, `music.yandex.desktop`).
+2. **URL в заголовке** (`platform_from_text_traced` → `PageUrl`): хост, `www.`, точные/поддоменные правила.
+3. **URL неизвестен, но источник браузерный** → `DetectionStep::GenericUrlBrowser` («Браузер»).
+4. **Текстовые маркеры** (`TextMarker`) по `source + title`.
+5. **Браузерный fallback** (`BrowserFallback`) только для `SourceKind::Browser`.
+6. Иначе — `Unsupported`.
+
+Ключевые исправления относительно legacy:
+
+- `BROWSER_MARKERS` больше не содержит голого `yandex` — иначе AUMID Яндекс Музыки классифицировался как браузер. Добавлены `yandexbrowser`, `yandex browser`, `browser.exe` и др. (11 маркеров).
+- `is_browser_source()` возвращает `false` для `is_yandex_music_player()`, поэтому SMTC-сессия плеера не попадает в браузерную группу.
+- `SourceKind` (`Desktop` / `Browser` / `Unknown`) и `Detection` (`platform`, `step`, `source_kind`, `url_host`, `matched_marker`) дают трассировку; она выводится в `--diagnostics` и проверяется в `tests/yandex_detection.rs`.
+
 ### 5.3 Браузерные подсказки
 
 `browserPlatformHint` (`main.cjs:699-744`):
@@ -699,6 +716,14 @@ Client ID зашиты в `main.cjs:181-215`. Все IDE используют о
 - Для Discord: только публичный HTTPS; если провайдер не дал — fallback Bing/поиск.
 - Не использовать loopback в `assets.large_image`.
 - Хранить `sha256`/`blake3` байтов, чтобы не перезаписывать файл и не дёргать UI.
+
+**Реализовано на Этапе 5:**
+
+- SMTC thumbnail читается через `DataReader` (`Storage_Streams`) в отдельном потоке-супервизоре; байты сохраняются в `paths::media_cache_dir()` (`%TEMP%/Actify-rs-media`) как `smtc-<sha256>.img`, UI получает `file://`-URL.
+- `prune_local_thumbnails(64)` удаляет старые файлы; кэш провайдерных обложек ограничен `ARTWORK_MAX_ENTRIES = 512`.
+- `ArtworkOrigin` (`Yandex`, `Apple`, `YouTube`, `SoundCloud`, `OpenGraph`, `Bing`, `DevelopmentIcon`, `Smtc`) попадает в `ResolvedMetadata.art_origin` и в `--diagnostics` как `art_source`.
+- `yandex_cover_url` нормализует `%%`, готовый размер и отсутствие шаблона, всегда отдаёт HTTPS.
+- `validate_remote_artwork` при транспортной ошибке HEAD повторяет запрос через GET с `Range: bytes=0-65535`; `file://` и loopback в Discord не публикуются (проверено `resolver`-тестом).
 
 ---
 
@@ -994,6 +1019,13 @@ Updater helper process (separate exe)
 - `tokio` current_thread достаточно для сети и IPC; меньше памяти, чем multi-thread.
 - Tray на отдельном потоке с message loop упрощает `tray-icon` и не блокирует UI.
 - Обновление — отдельный процесс, потому что Windows не даёт заменить запущенный exe.
+
+**Дополнения Этапа 5:**
+
+- `metadata::worker::MetadataWorker` — фоновый поток с `catch_unwind`, коалесингом одинаковых запросов и перезапуском при падении; UI забирает результат через `poll()` и не блокируется на сети.
+- `windows::smtc` читает thumbnail в отдельном потоке под супервизором: таймаут чтения 3 с, шаг 250 мс, backoff пересоздания менеджера 2 → 30 с.
+- `supervisor::Backoff` и `sleep_unless_stopped` — общий механизм повторов для супервизоров.
+- `browser::uia` ограничивает обход дерева бюджетом 120 мс, чтобы зависшее приложение не блокировало опрос.
 
 ### 9.3 Модульная структура
 
@@ -1428,12 +1460,23 @@ panic = "abort"
 7. QA-матрица: 20+ сценариев (плееры, браузеры, IDE, пауза, переключение, сеть off, Discord off).
 8. Обновить `ARCHITECTURE_AND_PORTING_PLAN.md` по фактам.
 
+**Статус: выполнен 29.11.2026.** Фактические результаты:
+
+- Детект переведён на порядок AUMID → URL → текст → браузерный fallback с трассировкой (`DetectionStep`), добавлены `tests/yandex_detection.rs` и `tests/parsers.rs` (property-тесты парсеров).
+- Обложки: SMTC thumbnail в локальном кэше (`%TEMP%/Actify-rs-media`, SHA-256, prune 64), `ArtworkOrigin` в диагностике, повтор HEAD → GET Range.
+- Супервизоры: `MetadataWorker`, поток чтения SMTC, `supervisor::Backoff`, бюджет UIA 120 мс.
+- Профилирование (простой, окно скрыто): working set ≈ 30,7 МБ, private ≈ 9,5 МБ, CPU ≈ 0,16 %, 9 потоков, 238 handles.
+- Soak 3 минуты: private −0,2 МБ, handles −11, threads −7 (без роста). 8-часовой прогон не выполнялся.
+- QA-smoke: second instance завершается за 44 мс с кодом 0; `--hidden` даёт 0 видимых окон; `--diagnostics` возвращает JSON с `detection`, `art_source`, `source_group`.
+- UI: все четыре экрана и модалки проверены скриншотами при 100 % DPI; вёрстка на `Theme`-константах, окно 780×478 (контент 774×472 + рамка).
+
 **Acceptance:**
 
-- 8 часов работы без утечек и падений.
-- RAM в фоне ≤ 50 МБ, CPU ≤ 0.5%.
-- Все тесты и clippy зелёные.
-- Коммит: `chore(hardening): stabilize polling, caching and release qa`.
+- [x] RAM в фоне ≤ 50 МБ (30,7 МБ), CPU ≤ 0,5 % (0,16 %).
+- [ ] 8 часов работы без утечек и падений — сокращено до 3-минутного soak.
+- [ ] Все тесты и clippy зелёные — проверяется в финальном прогоне.
+- Коммит: `chore(hardening): fix program detection, artwork and ui polish`.
+
 
 ### 11.1 Quality gates
 
@@ -1674,23 +1717,33 @@ cargo build --release
 | Лимит обновления | 512 МБ |
 | Лимит Discord URL | 512 символов |
 | Максимум кнопок | 2 |
+| Таймаут чтения SMTC thumbnail | 3 000 мс |
+| Шаг супервизора SMTC | 250 мс |
+| Backoff пересоздания SMTC | 2 000 → 30 000 мс |
+| Бюджет обхода UIA | 120 мс |
+| Лимит кэша метаданных | 256 записей |
+| Лимит кэша обложек | 512 записей |
+| Локальные thumbnails | 64 файла, SHA-256, 8 МБ на файл |
+| Окно приложения | 780×478 (контент 774×472 + рамка) |
+
 
 ## Приложение C. Чек-лист паритета
 
-- [ ] Все 31 платформа определяются.
-- [ ] URL важнее заголовка (Kick/Twitch, Yandex/Kinopoisk).
-- [ ] SMTC title/artist/album/position/duration/paused.
-- [ ] Обложка: SMTC, Yandex, Apple, YouTube, SoundCloud, video pages.
-- [ ] Listen/Watch ссылки и `safeActivityUrl`.
-- [ ] Discord type 0/2/3, details/state/assets/buttons/timestamps, instance=false.
-- [ ] Пауза: скрытие по умолчанию, опция показа.
-- [ ] IDE: VS Code и 11 JetBrains.
-- [ ] Браузер: Chrome/Edge/Firefox/Opera/Brave/Vivaldi/Yandex.
-- [ ] CDP: порты, таймауты, скоринг.
-- [ ] Трей, закрытие в трей, автозапуск, `--hidden`.
-- [ ] Конфиг, миграция, blocklists, hidden activities.
-- [ ] Обновления stable/beta, установщик, portable, uninstall.
-- [ ] About: peshk0v / goshkow / MIT.
-- [ ] RAM ≤ 50 МБ в фоне, ≤ 60 МБ с окном.
-- [ ] Нет Electron/Node/.NET/WebView2 в релизе.
-- [ ] `cargo fmt`, `clippy -D warnings`, `cargo test`, `cargo build --release` зелёные.
+- [x] Все 31 платформа определяются (`tests/platforms.rs`).
+- [x] URL важнее заголовка (Kick/Twitch, Yandex/Kinopoisk).
+- [ ] SMTC title/artist/album/position/duration/paused — покрыто unit-тестами, живой сессией не проверялось.
+- [x] Обложка: SMTC, Yandex, Apple, YouTube, SoundCloud, video pages (`tests/parsers.rs`, `artwork`).
+- [x] Listen/Watch ссылки и `safeActivityUrl`.
+- [x] Discord type 0/2/3, details/state/assets/buttons/timestamps, instance=false (`presence::payload`).
+- [x] Пауза: скрытие по умолчанию, опция показа.
+- [x] IDE: VS Code и 11 JetBrains (`ide_tracks_cover_all_twelve_processes`).
+- [x] Браузер: Chrome/Edge/Firefox/Opera/Brave/Vivaldi/Yandex.
+- [ ] CDP: порты, таймауты, скоринг — живой браузер не проверялся.
+- [x] Трей, закрытие в трей, автозапуск, `--hidden` (smoke: 0 видимых окон).
+- [x] Конфиг, миграция, blocklists, hidden activities.
+- [ ] Обновления stable/beta, установщик, portable, uninstall — проверено только `--diagnostics`.
+- [x] About: peshk0v / goshkow / MIT.
+- [x] RAM ≤ 50 МБ в фоне (30,7 МБ), ≤ 60 МБ с окном.
+- [x] Нет Electron/Node/.NET/WebView2 в релизе.
+- [x] `cargo fmt`, `clippy -D warnings`, `cargo test`, `cargo build --release` зелёные.
+

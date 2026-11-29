@@ -370,8 +370,34 @@ pub const PLATFORMS: [PlatformMeta; 31] = [
     },
 ];
 
-const BROWSER_MARKERS: [&str; 8] = [
-    "chrome", "msedge", "edge", "firefox", "opera", "brave", "vivaldi", "yandex",
+/// Маркеры процесса/AUMID браузера.
+///
+/// Голый `yandex` намеренно отсутствует: он содержится в AUMID Яндекс Музыки
+/// (`YandexMusic`, `ru.yandex.desktop.music`), из-за чего desktop-плеер
+/// ошибочно попадал в группу «Браузер». Браузер Яндекса определяется только
+/// по `YandexBrowser` / `Yandex Browser`.
+const BROWSER_MARKERS: [&str; 11] = [
+    "chrome",
+    "msedge",
+    "microsoftedge",
+    "microsoft edge",
+    "firefox",
+    "opera",
+    "brave",
+    "vivaldi",
+    "yandexbrowser",
+    "yandex browser",
+    "browser.exe",
+];
+
+/// AUMID/процессы desktop-плеера Яндекс Музыки.
+pub const YANDEX_MUSIC_MARKERS: [&str; 6] = [
+    "yandexmusic",
+    "yandex.music",
+    "yandex music",
+    "yandex.desktop.music",
+    "yandexdesktopmusic",
+    "music.yandex.desktop",
 ];
 
 impl Platform {
@@ -453,8 +479,19 @@ impl Platform {
     }
 }
 
+/// Источник — desktop-плеер Яндекс Музыки (`YandexMusic.exe`,
+/// `ru.yandex.desktop.music`), а не браузер.
+pub fn is_yandex_music_player(source: &str) -> bool {
+    let value = source.to_ascii_lowercase();
+    YANDEX_MUSIC_MARKERS.iter().any(|marker| value.contains(marker))
+}
+
 pub fn is_browser_source(source: &str) -> bool {
-    let value = source.to_lowercase();
+    let value = source.to_ascii_lowercase();
+    // Плеер Яндекса всегда важнее подстроки `yandex`.
+    if is_yandex_music_player(&value) {
+        return false;
+    }
     BROWSER_MARKERS.iter().any(|marker| value.contains(marker))
 }
 
@@ -621,6 +658,35 @@ mod tests {
         assert_eq!(detect_from_source(""), None);
         assert_eq!(detect_from_source("VLC media player"), None);
         assert!(is_browser_source("YandexBrowser"));
+        assert!(is_browser_source(
+            "Yandex\\YandexBrowser\\Application\\browser.exe"
+        ));
         assert!(!is_browser_source("Spotify"));
+    }
+
+    #[test]
+    fn yandex_music_desktop_is_not_a_browser() {
+        for source in [
+            "YandexMusic",
+            "YandexMusic.exe",
+            "Yandex.Music",
+            "Yandex Music",
+            "ru.yandex.desktop.music",
+            "YandexDesktopMusic",
+            "music.yandex.desktop",
+        ] {
+            assert!(
+                is_yandex_music_player(source),
+                "{source} must be recognized as the Yandex Music player"
+            );
+            assert!(
+                !is_browser_source(source),
+                "{source} must not be treated as a browser"
+            );
+            assert_eq!(detect_from_source(source), Some(Platform::Yandex), "{source}");
+        }
+        // Браузер Яндекса — наоборот.
+        assert!(!is_yandex_music_player("YandexBrowser"));
+        assert!(is_browser_source("Yandex Browser"));
     }
 }

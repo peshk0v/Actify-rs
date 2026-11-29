@@ -139,7 +139,7 @@ pub enum Event {
 
 /// Каталог для скачиваемых обложек (UI не ходит в сеть сам).
 pub fn media_dir() -> PathBuf {
-    std::env::temp_dir().join("Actify-rs-media")
+    crate::paths::media_cache_dir()
 }
 
 /// Скачивание обложки — выполняется только в рабочем потоке.
@@ -660,12 +660,18 @@ pub fn apply_update_state(ui: &App, status: &UpdateStatus) {
     }
 }
 
-/// Загружает обложку в `Image` (файл уже на диске, сеть не трогаем).
+/// Загружает обложку в `Image`.
+///
+/// `file://` — уже сохранённый SMTC thumbnail, сеть не нужна. Остальные URL
+/// скачиваются в кэш и декодируются (только в рабочем потоке).
 pub fn apply_artwork(ui: &App, url: Option<&str>) {
-    let image = url
-        .filter(|value| !value.trim().is_empty())
-        .and_then(|value| download_artwork(value, &media_dir()))
-        .and_then(|path| artwork_image(&path));
+    let image = url.filter(|value| !value.trim().is_empty()).and_then(|value| {
+        if let Some(path) = crate::artwork::local_artwork_path(value) {
+            artwork_image(&path)
+        } else {
+            download_artwork(value, &media_dir()).and_then(|path| artwork_image(&path))
+        }
+    });
     match image {
         Some(image) => {
             ui.set_artwork(image);

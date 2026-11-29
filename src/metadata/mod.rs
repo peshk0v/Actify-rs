@@ -7,6 +7,7 @@
 
 pub mod html;
 pub mod providers;
+pub mod worker;
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -25,6 +26,8 @@ use providers::ResolvedMetadata;
 pub const METADATA_TTL_SUCCESS: Duration = Duration::from_secs(5 * 60);
 /// Короткий негативный кэш, чтобы параллельные публикации не долбили API.
 pub const METADATA_TTL_EMPTY: Duration = Duration::from_millis(1500);
+/// Потолок кэша метаданных: долгий soak не должен расти бесконечно.
+pub const METADATA_MAX_ENTRIES: usize = 256;
 
 /// Ключ кэша (`resolvedMetadataKey`).
 pub fn metadata_key(track: &Track) -> String {
@@ -50,6 +53,7 @@ fn merge_media(target: &mut ResolvedMetadata, source: ResolvedMetadata) {
     }
     if source.art.is_some() {
         target.art = source.art;
+        target.art_origin = source.art_origin;
     }
     if source.url.is_some() {
         target.url = source.url;
@@ -66,6 +70,7 @@ pub fn offline_metadata(track: &Track) -> ResolvedMetadata {
     }
     if track.platform.is_development() {
         metadata.art = links::development_icon_url(track.platform).map(str::to_string);
+        metadata.art_origin = providers::ArtworkOrigin::DevelopmentIcon;
         return metadata;
     }
     if metadata.url.is_none() {
@@ -103,6 +108,29 @@ impl MetadataResolver {
     }
 
     fn store(&mut self, key: String, value: ResolvedMetadata, now: Instant) {
+        if self.cache.len() >= METADATA_MAX_ENTRIES {
+            self.cache.retain(|_, (value, stored_at)| {
+                let ttl = if value.has_data() {
+                    METADATA_TTL_SUCCESS
+                } else {
+                    METADATA_TTL_EMPTY
+                };
+                now.saturating_duration_since(*stored_at) < ttl
+            });
+        }
+        while self.cache.len() >= METADATA_MAX_ENTRIES {
+            let oldest = self
+                .cache
+                .iter()
+                .min_by_key(|(_, (_, stored_at))| *stored_at)
+                .map(|(key, _)| key.clone());
+            match oldest {
+                Some(key) => {
+                    self.cache.remove(&key);
+                }
+                None => break,
+            }
+        }
         self.cache.insert(key, (value, now));
     }
 
@@ -128,11 +156,13 @@ impl MetadataResolver {
                 art = %art
             );
             value.art = None;
+            value.art_origin = providers::ArtworkOrigin::None;
         }
         #[cfg(feature = "bing-fallback")]
         if value.art.is_none() {
             value.art = self.bing_artwork(fetcher, track, now).await;
             if value.art.is_some() {
+                value.art_origin = providers::ArtworkOrigin::Bing;
                 debug!(
                     stage = "metadata.art_fallback_accepted",
                     platform = track.platform.key()
@@ -473,6 +503,16 @@ mod tests {
     }]}"#;
 
     const YANDEX_ART: &str = "https://avatars.yandex.net/get-music-content/1/600x600";
+
+    #[test]
+    fn metadata_cache_is_bounded() {
+        let now = Instant::now();
+        let mut resolver = MetadataResolver::new();
+        for index in 0..(METADATA_MAX_ENTRIES + 10) {
+            resolver.store(format!("key-{index}"), ResolvedMetadata::default(), now);
+        }
+        assert_eq!(resolver.cache_len(), METADATA_MAX_ENTRIES);
+    }
 
     #[test]
     fn metadata_key_is_session_scoped() {

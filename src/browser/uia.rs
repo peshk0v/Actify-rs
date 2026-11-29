@@ -5,6 +5,7 @@
 //! тестами без запущенного браузера.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use ::windows::Win32::Foundation::HWND;
 use ::windows::Win32::System::Com::{
@@ -22,6 +23,9 @@ use crate::detect::normalize_browser_url;
 pub const CONTROL_VIEW_DEPTH: i32 = 7;
 /// Максимальная глубина RawView.
 pub const RAW_VIEW_DEPTH: i32 = 10;
+/// Бюджет обхода одного окна: UIA-вызовы синхронные, поэтому зависший
+/// провайдер ограничивается дедлайном между элементами.
+pub const UIA_BUDGET: Duration = Duration::from_millis(120);
 /// Предохранитель от патологических деревьев UIA.
 const MAX_ELEMENTS: usize = 4000;
 const MAX_CHILDREN: usize = 512;
@@ -188,12 +192,18 @@ fn snapshot(element: &IUIAutomationElement, control_type: i32) -> RawElement {
     }
 }
 
-fn walk(walker: &IUIAutomationTreeWalker, root: &IUIAutomationElement, max_depth: i32) -> Vec<RawElement> {
+fn walk(
+    walker: &IUIAutomationTreeWalker,
+    root: &IUIAutomationElement,
+    max_depth: i32,
+    budget: Duration,
+) -> Vec<RawElement> {
+    let deadline = Instant::now() + budget;
     let mut elements = Vec::new();
     let mut seen = HashSet::new();
     let mut stack: Vec<(IUIAutomationElement, i32)> = vec![(root.clone(), 0)];
     while let Some((element, depth)) = stack.pop() {
-        if elements.len() >= MAX_ELEMENTS {
+        if elements.len() >= MAX_ELEMENTS || Instant::now() >= deadline {
             break;
         }
         let control_type = unsafe { element.CurrentControlType() }
@@ -217,7 +227,7 @@ fn walk(walker: &IUIAutomationTreeWalker, root: &IUIAutomationElement, max_depth
         if let Ok(mut child) = unsafe { walker.GetFirstChildElement(&element) } {
             loop {
                 children.push(child.clone());
-                if children.len() >= MAX_CHILDREN {
+                if children.len() >= MAX_CHILDREN || Instant::now() >= deadline {
                     break;
                 }
                 match unsafe { walker.GetNextSiblingElement(&child) } {
@@ -246,9 +256,9 @@ pub fn read_window(handle: i64) -> (Option<String>, Vec<String>) {
     let Ok(control_walker) = (unsafe { automation.ControlViewWalker() }) else {
         return (None, Vec::new());
     };
-    let control = walk(&control_walker, &root, CONTROL_VIEW_DEPTH);
+    let control = walk(&control_walker, &root, CONTROL_VIEW_DEPTH, UIA_BUDGET);
     let raw = match unsafe { automation.RawViewWalker() } {
-        Ok(walker) => walk(&walker, &root, RAW_VIEW_DEPTH),
+        Ok(walker) => walk(&walker, &root, RAW_VIEW_DEPTH, UIA_BUDGET),
         Err(_) => Vec::new(),
     };
     let root_name = unsafe { root.CurrentName() }

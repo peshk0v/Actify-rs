@@ -17,6 +17,14 @@ pub const SINGLE_INSTANCE_MUTEX: &str = "Local\\ActifyRs";
 pub const SMTC_POLL_INTERVAL: Duration = Duration::from_millis(350);
 pub const SMTC_STALL_TIMEOUT: Duration = Duration::from_secs(5);
 pub const SMTC_RESTART_COOLDOWN: Duration = Duration::from_secs(60);
+/// Максимальное время одного тика чтения SMTC (TryGetMediaPropertiesAsync,
+/// thumbnail). Зависший плеер не должен блокировать поллер навсегда.
+pub const SMTC_READ_TIMEOUT: Duration = Duration::from_secs(3);
+/// Шаг супервизора ридера: как часто проверять stop и живость тика.
+pub const SMTC_SUPERVISOR_STEP: Duration = Duration::from_millis(250);
+/// Backoff перезапуска ридера: 2, 4, 8, 16, 30 с.
+pub const SMTC_RESTART_BASE: Duration = Duration::from_secs(2);
+pub const SMTC_RESTART_MAX: Duration = Duration::from_secs(30);
 
 pub const RESOLVER_TICK: Duration = Duration::from_millis(500);
 pub const PRESENCE_TICK: Duration = Duration::from_millis(200);

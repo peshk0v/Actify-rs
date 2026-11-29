@@ -6,18 +6,21 @@ use std::time::Instant;
 use ::windows::Foundation::TimeSpan;
 use ::windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession, GlobalSystemMediaTransportControlsSessionManager,
+    GlobalSystemMediaTransportControlsSessionMediaProperties,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus,
 };
+use ::windows::Storage::Streams::DataReader;
 use ::windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use thiserror::Error;
 use tracing::{debug, info, warn};
 
 use crate::consts::{
-    FALLBACK_ARTIST, FALLBACK_TITLE, SMTC_POLL_INTERVAL, SMTC_RESTART_COOLDOWN, SMTC_STALL_TIMEOUT,
+    FALLBACK_ARTIST, FALLBACK_TITLE, SMTC_POLL_INTERVAL, SMTC_READ_TIMEOUT, SMTC_RESTART_BASE,
+    SMTC_RESTART_COOLDOWN, SMTC_RESTART_MAX, SMTC_STALL_TIMEOUT, SMTC_SUPERVISOR_STEP,
 };
 use crate::latest::Latest;
 use crate::model::{MediaSnapshot, Track, now_unix_ms};
-use crate::platform::{Platform, detect_from_source, is_browser_source};
+use crate::platform::{Platform, detect_from_source};
 
 #[derive(Debug, Error)]
 pub enum SmtcError {
@@ -129,22 +132,116 @@ fn poller_main(slot: Arc<Latest<MediaSnapshot>>, stop: Arc<AtomicBool>, heartbea
         warn!(stage = "smtc.com_init_failed", error = %error);
         return;
     }
-    let manager = match request_manager() {
-        Ok(manager) => manager,
-        Err(error) => {
-            warn!(stage = "smtc.manager_failed", error = %error);
-            return;
+    let mut backoff = crate::supervisor::Backoff::new(SMTC_RESTART_BASE, SMTC_RESTART_MAX);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            break;
         }
-    };
+        let (progress_tx, progress_rx) = std::sync::mpsc::channel::<Result<(), String>>();
+        let reader_stop = Arc::new(AtomicBool::new(false));
+        let reader = spawn_reader(
+            Arc::clone(&slot),
+            Arc::clone(&stop),
+            Arc::clone(&reader_stop),
+            Arc::clone(&heartbeat),
+            progress_tx,
+        );
+        let mut last_progress = Instant::now();
+        let mut healthy = true;
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                break;
+            }
+            match progress_rx.recv_timeout(SMTC_SUPERVISOR_STEP) {
+                Ok(Ok(())) => {
+                    last_progress = Instant::now();
+                    backoff.reset();
+                }
+                Ok(Err(error)) => {
+                    warn!(stage = "smtc.reader_failed", error = %error);
+                    healthy = false;
+                    break;
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                    // Зависший TryGetMediaPropertiesAsync/thumbnail: ридер не
+                    // присылает прогресс, значит его нужно пересоздать.
+                    if last_progress.elapsed() >= SMTC_READ_TIMEOUT {
+                        warn!(
+                            stage = "smtc.read_timeout",
+                            timeout_ms = SMTC_READ_TIMEOUT.as_millis() as u64
+                        );
+                        healthy = false;
+                        break;
+                    }
+                }
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                    healthy = false;
+                    break;
+                }
+            }
+        }
+        reader_stop.store(true, Ordering::Relaxed);
+        // Зависший WinRT-вызов нельзя прервать: поток остаётся отсоединённым,
+        // а менеджер пересоздаётся в новом ридере.
+        drop(reader);
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !healthy {
+            let delay = backoff.next_delay();
+            debug!(
+                stage = "smtc.reader_restart",
+                delay_ms = delay.as_millis() as u64,
+                attempt = backoff.attempt()
+            );
+            crate::supervisor::sleep_unless_stopped(&stop, delay);
+        }
+    }
+    info!(stage = "smtc.stopped");
+}
+
+fn spawn_reader(
+    slot: Arc<Latest<MediaSnapshot>>,
+    stop: Arc<AtomicBool>,
+    reader_stop: Arc<AtomicBool>,
+    heartbeat: Arc<Heartbeat>,
+    progress: std::sync::mpsc::Sender<Result<(), String>>,
+) -> Option<JoinHandle<()>> {
+    let spawned = thread::Builder::new()
+        .name("actify-smtc-reader".to_string())
+        .spawn(move || {
+            if let Err(error) = reader_main(&slot, &stop, &reader_stop, &heartbeat, &progress) {
+                let _ = progress.send(Err(error.to_string()));
+            }
+        });
+    match spawned {
+        Ok(handle) => Some(handle),
+        Err(error) => {
+            warn!(stage = "smtc.reader_spawn_failed", error = %error);
+            None
+        }
+    }
+}
+
+fn reader_main(
+    slot: &Latest<MediaSnapshot>,
+    stop: &AtomicBool,
+    reader_stop: &AtomicBool,
+    heartbeat: &Heartbeat,
+    progress: &std::sync::mpsc::Sender<Result<(), String>>,
+) -> Result<(), SmtcError> {
+    init_mta()?;
+    let manager = request_manager()?;
     info!(
         stage = "smtc.started",
         interval_ms = SMTC_POLL_INTERVAL.as_millis() as u64
     );
     let mut previous: Option<MediaSnapshot> = None;
     let mut last_selected: Option<String> = None;
-    while !stop.load(Ordering::Relaxed) {
+    let mut thumbnails = ThumbnailCache::default();
+    while !stop.load(Ordering::Relaxed) && !reader_stop.load(Ordering::Relaxed) {
         let started = Instant::now();
-        match read_snapshot(&manager, &mut last_selected) {
+        match read_snapshot(&manager, &mut last_selected, &mut thumbnails) {
             Ok(snapshot) => {
                 heartbeat.beat();
                 let changed = previous
@@ -167,12 +264,14 @@ fn poller_main(slot: Arc<Latest<MediaSnapshot>>, stop: Arc<AtomicBool>, heartbea
                 warn!(stage = "smtc.read_failed", error = %error);
             }
         }
+        let _ = progress.send(Ok(()));
         let elapsed = started.elapsed();
         if elapsed < SMTC_POLL_INTERVAL {
             thread::sleep(SMTC_POLL_INTERVAL - elapsed);
         }
     }
-    info!(stage = "smtc.stopped");
+    info!(stage = "smtc.reader_stopped");
+    Ok(())
 }
 
 pub fn read_once() -> Result<MediaSnapshot, SmtcError> {
@@ -182,7 +281,8 @@ pub fn read_once() -> Result<MediaSnapshot, SmtcError> {
                 init_mta()?;
                 let manager = request_manager()?;
                 let mut last_selected = None;
-                read_snapshot(&manager, &mut last_selected)
+                let mut thumbnails = ThumbnailCache::default();
+                read_snapshot(&manager, &mut last_selected, &mut thumbnails)
             })
             .join()
             .map_err(|_| SmtcError::Panicked)
@@ -216,9 +316,54 @@ struct SessionIdentity {
     session_key: String,
 }
 
+/// Кэш thumbnail текущей сессии: байты читаются только при смене трека.
+#[derive(Debug, Default)]
+struct ThumbnailCache {
+    session_key: Option<String>,
+    artwork: Option<String>,
+}
+
+impl ThumbnailCache {
+    fn artwork_for(
+        &mut self,
+        session_key: &str,
+        properties: &GlobalSystemMediaTransportControlsSessionMediaProperties,
+    ) -> Option<String> {
+        if self.session_key.as_deref() == Some(session_key) {
+            return self.artwork.clone();
+        }
+        let artwork = read_thumbnail(properties);
+        self.session_key = Some(session_key.to_string());
+        self.artwork = artwork.clone();
+        artwork
+    }
+}
+
+/// Читает SMTC thumbnail и сохраняет его в локальный кэш.
+///
+/// Legacy сохранял `current-art.jpg` через `DataReader` и перезаписывал файл
+/// каждый тик. Здесь имя файла — хэш байтов, поэтому одинаковый thumbnail не
+/// перезаписывается, а UI получает `file://`-URL.
+fn read_thumbnail(properties: &GlobalSystemMediaTransportControlsSessionMediaProperties) -> Option<String> {
+    let reference = properties.Thumbnail().ok()?;
+    let stream = reference.OpenReadAsync().ok()?.join().ok()?;
+    let size = stream.Size().ok()?;
+    if size == 0 || size as usize > crate::artwork::SMTC_THUMBNAIL_MAX_BYTES {
+        return None;
+    }
+    let input = stream.GetInputStreamAt(0).ok()?;
+    let reader = DataReader::CreateDataReader(&input).ok()?;
+    reader.LoadAsync(size as u32).ok()?.join().ok()?;
+    let mut buffer = vec![0u8; size as usize];
+    reader.ReadBytes(&mut buffer).ok()?;
+    let path = crate::artwork::store_local_thumbnail(&buffer)?;
+    crate::artwork::file_url(&path)
+}
+
 fn read_snapshot(
     manager: &GlobalSystemMediaTransportControlsSessionManager,
     last_selected: &mut Option<String>,
+    thumbnails: &mut ThumbnailCache,
 ) -> Result<MediaSnapshot, SmtcError> {
     let captured_at = Instant::now();
     let preferred = manager.GetCurrentSession().ok();
@@ -239,11 +384,18 @@ fn read_snapshot(
         }
     }
     let primary_index = select_primary_index(&candidates);
-    let primary = primary_index.map(|index| {
+    if let Some(index) = primary_index {
         let key = candidates[index].track.session_key.clone();
+        if let Ok(session) = sessions.GetAt(index as u32)
+            && let Ok(properties) = session
+                .TryGetMediaPropertiesAsync()
+                .and_then(|operation| operation.join())
+        {
+            candidates[index].track.artwork_url = thumbnails.artwork_for(&key, &properties);
+        }
         *last_selected = Some(key);
-        candidates[index].track.clone()
-    });
+    }
+    let primary = primary_index.map(|index| candidates[index].track.clone());
     let tracks = published_order(&candidates)
         .into_iter()
         .map(|index| candidates[index].track.clone())
@@ -352,12 +504,10 @@ pub fn session_key(source: &str, title: &str, artist: &str, album: &str, duratio
 }
 
 pub fn source_group(source: &str, platform: Platform) -> String {
-    if is_browser_source(source) {
-        format!("browser:{}", platform.key())
-    } else if source.trim().is_empty() {
-        platform.key().to_string()
-    } else {
-        source.to_string()
+    match crate::detect::source_kind(source) {
+        crate::detect::SourceKind::Browser => format!("browser:{}", platform.key()),
+        _ if source.trim().is_empty() => platform.key().to_string(),
+        _ => source.to_string(),
     }
 }
 
@@ -683,6 +833,24 @@ mod tests {
             "Spotify.exe".to_string()
         );
         assert_eq!(source_group("", Platform::Kick), "kick".to_string());
+    }
+
+    #[test]
+    fn yandex_music_desktop_is_not_grouped_as_browser() {
+        for source in [
+            "YandexMusic",
+            "YandexMusic.exe",
+            "ru.yandex.desktop.music",
+            "Yandex Music",
+        ] {
+            assert_eq!(
+                source_group(source, Platform::Yandex),
+                source,
+                "{source} must stay a desktop session"
+            );
+            assert!(!source_group(source, Platform::Yandex).starts_with("browser:"));
+        }
+        assert_eq!(source_group("YandexBrowser", Platform::Yandex), "browser:yandex");
     }
 
     #[test]

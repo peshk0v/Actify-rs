@@ -23,6 +23,7 @@ pub mod platform;
 pub mod presence;
 pub mod resolver;
 pub mod single_instance;
+pub mod supervisor;
 pub mod ui;
 pub mod updater;
 pub mod version;
@@ -161,28 +162,101 @@ pub struct SmtcSummary {
 }
 
 #[derive(Debug, Serialize)]
+pub struct DetectionSummary {
+    /// Шаг, на котором платформа была определена (`aumid`, `page-url`, ...).
+    pub step: &'static str,
+    /// `desktop`, `browser` или `unknown`.
+    pub source_kind: &'static str,
+    /// Совпавший AUMID/текстовый маркер.
+    pub matched_marker: Option<String>,
+    /// Хост URL из заголовка окна, если он был.
+    pub url_host: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
 pub struct TrackSummary {
     pub title: String,
     pub artist: String,
     pub album: Option<String>,
     pub platform: &'static str,
+    pub platform_name: String,
+    pub kind: &'static str,
+    /// `SourceAppUserModelId` из SMTC.
+    pub source: String,
+    /// `browser:<platform>` только для реального браузера, иначе процесс/AUMID.
+    pub source_group: Option<String>,
+    pub aumid: String,
     pub session_key: String,
     pub position_ms: u64,
     pub duration_ms: u64,
     pub paused: bool,
+    pub source_url: Option<String>,
+    pub art_url: Option<String>,
+    /// `smtc-thumbnail`, `yandex-cover-uri`, `open-graph`, ... или `none`.
+    pub art_source: &'static str,
+    pub detection: DetectionSummary,
 }
 
-impl From<&crate::model::Track> for TrackSummary {
-    fn from(track: &crate::model::Track) -> Self {
+/// Итог разрешения обложки для диагностики.
+#[derive(Debug, Serialize)]
+pub struct ArtworkSummary {
+    pub url: Option<String>,
+    pub source: &'static str,
+}
+
+fn kind_label(kind: crate::model::MediaKind) -> &'static str {
+    match kind {
+        crate::model::MediaKind::Music => "music",
+        crate::model::MediaKind::Video => "video",
+        crate::model::MediaKind::Live => "live",
+        crate::model::MediaKind::Development => "development",
+    }
+}
+
+impl TrackSummary {
+    pub fn from_track(track: &crate::model::Track, art: Option<&ArtworkSummary>) -> Self {
+        let detection = crate::detect::detect_platform(&track.source, "");
+        let local_art = track
+            .artwork_url
+            .as_deref()
+            .filter(|value| value.starts_with("file://"));
+        let (art_url, art_source) = match art.and_then(|art| art.url.clone().map(|url| (url, art.source))) {
+            Some((url, source)) => (Some(url), source),
+            None => (
+                local_art.map(str::to_string),
+                if local_art.is_some() {
+                    "smtc-thumbnail"
+                } else {
+                    "none"
+                },
+            ),
+        };
         Self {
             title: track.title.clone(),
             artist: track.artist.clone(),
             album: track.album.clone(),
             platform: track.platform.key(),
+            platform_name: track
+                .platform
+                .display_name(crate::platform::Locale::Ru)
+                .to_string(),
+            kind: kind_label(track.kind),
+            source: track.source.clone(),
+            source_group: track.source_group.clone(),
+            aumid: track.source.clone(),
             session_key: track.session_key.clone(),
             position_ms: track.position_ms,
             duration_ms: track.duration_ms,
             paused: track.paused,
+            source_url: track.source_url.clone(),
+            art_url,
+            art_source,
+            detection: DetectionSummary {
+                step: detection.step.label(),
+                source_kind: detection.source_kind.label(),
+                matched_marker: detection.matched_marker,
+                url_host: detection.url_host,
+            },
         }
     }
 }
@@ -200,8 +274,32 @@ pub struct DiscordStatusView {
     pub last_error: Option<String>,
 }
 
-/// Диагностика `--diagnostics`: версия, ОС, конфиг, SMTC, Discord.
+/// Диагностика `--diagnostics` без сетевого резолва (используется тестами).
 pub fn collect_diagnostics(loaded: &config::LoadedConfig, snapshot: &MediaSnapshot) -> Diagnostics {
+    build_diagnostics(loaded, snapshot, None)
+}
+
+/// Диагностика с разрешением обложки текущего трека.
+pub fn collect_diagnostics_live(loaded: &config::LoadedConfig, snapshot: &MediaSnapshot) -> Diagnostics {
+    let art = snapshot.primary.as_ref().and_then(provider_artwork);
+    build_diagnostics(loaded, snapshot, art.as_ref())
+}
+
+/// Провайдерная обложка: та же цепочка, что и для Discord (валидация включена).
+fn provider_artwork(track: &crate::model::Track) -> Option<ArtworkSummary> {
+    let mut resolver = crate::metadata::MetadataResolver::new();
+    let resolved = resolver.resolve_blocking(track, Instant::now());
+    resolved.art.map(|url| ArtworkSummary {
+        url: Some(url),
+        source: resolved.art_origin.label(),
+    })
+}
+
+fn build_diagnostics(
+    loaded: &config::LoadedConfig,
+    snapshot: &MediaSnapshot,
+    art: Option<&ArtworkSummary>,
+) -> Diagnostics {
     let primary = snapshot.primary.as_ref();
     let session_count = windows::smtc::count_sessions();
     let client = presence::IpcClient::connect(Platform::Browser.client_id());
@@ -257,7 +355,7 @@ pub fn collect_diagnostics(loaded: &config::LoadedConfig, snapshot: &MediaSnapsh
         smtc: SmtcSummary {
             sessions: session_count.as_ref().ok().copied(),
             error: session_count.err().map(|error| error.to_string()),
-            primary: primary.map(TrackSummary::from),
+            primary: primary.map(|track| TrackSummary::from_track(track, art)),
         },
         discord: DiscordSummary {
             pipe_present: pipe_index.is_some(),
@@ -275,7 +373,7 @@ fn run_diagnostics(loaded: &config::LoadedConfig) -> ExitCode {
             MediaSnapshot::empty(Instant::now(), now_unix_ms())
         }
     };
-    let diagnostics = collect_diagnostics(loaded, &snapshot);
+    let diagnostics = collect_diagnostics_live(loaded, &snapshot);
     match serde_json::to_string_pretty(&diagnostics) {
         Ok(json) => {
             println!("{json}");
@@ -506,6 +604,52 @@ mod tests {
         let mut disabled = diagnostics.config.disabled_platforms.clone();
         disabled.sort_unstable();
         assert_eq!(disabled, vec!["kick", "yandex"]);
+    }
+
+    #[test]
+    fn diagnostics_explain_yandex_music_detection_and_artwork() {
+        let track = crate::model::Track {
+            title: "ДИНАСТИЯ".to_string(),
+            artist: "madk1d".to_string(),
+            album: Some("ДИНАСТИЯ".to_string()),
+            platform: Platform::Yandex,
+            kind: Platform::Yandex.kind(),
+            source: "ru.yandex.desktop.music_1!App".to_string(),
+            source_group: Some("ru.yandex.desktop.music_1!App".to_string()),
+            session_key: "session".to_string(),
+            source_url: None,
+            site: None,
+            source_context: None,
+            artwork_url: Some("file:///C:/Temp/Actify-rs-media/smtc-1.img".to_string()),
+            position_ms: 1000,
+            duration_ms: 200_000,
+            paused: false,
+            foreground: false,
+            live: false,
+        };
+        let snapshot = MediaSnapshot {
+            tracks: vec![track.clone()],
+            primary: Some(track),
+            captured_at_ms: 0,
+            captured_at: Instant::now(),
+        };
+        let diagnostics = collect_diagnostics(&loaded(Config::default()), &snapshot);
+        let json = serde_json::to_value(&diagnostics).expect("json");
+        let primary = &json["smtc"]["primary"];
+        assert_eq!(primary["platform"], "yandex");
+        assert_eq!(primary["platform_name"], "Яндекс Музыка");
+        assert_eq!(primary["source"], "ru.yandex.desktop.music_1!App");
+        assert_eq!(primary["aumid"], "ru.yandex.desktop.music_1!App");
+        assert_eq!(
+            primary["source_group"], "ru.yandex.desktop.music_1!App",
+            "desktop player must not be grouped as browser"
+        );
+        assert_eq!(primary["art_source"], "smtc-thumbnail");
+        assert_eq!(primary["art_url"], "file:///C:/Temp/Actify-rs-media/smtc-1.img");
+        assert_eq!(primary["detection"]["step"], "aumid");
+        assert_eq!(primary["detection"]["source_kind"], "desktop");
+        assert_eq!(primary["detection"]["matched_marker"], "yandex.desktop.music");
+        assert_eq!(primary["kind"], "music");
     }
 
     #[test]

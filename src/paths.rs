@@ -74,6 +74,14 @@ pub fn ensure_parent(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Каталог локальных обложек (SMTC thumbnail и скачанные файлы для UI).
+///
+/// Legacy хранил `current-art.jpg` рядом с мостом; здесь — общий временный
+/// каталог, который не переживает перезапуск и не попадает в конфиг.
+pub fn media_cache_dir() -> PathBuf {
+    std::env::temp_dir().join("Actify-rs-media")
+}
+
 pub fn file_name_or_default(path: &Path, fallback: &str) -> String {
     path.file_name()
         .map(OsString::from)

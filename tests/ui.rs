@@ -217,6 +217,39 @@ fn slint_shell_covers_screens_preview_localisation_and_modals() {
     assert_eq!(app.get_update_status(), 2);
     ui::apply_update_state(&app, &UpdateStatus::Idle);
     assert!(!app.get_update_modal_open());
+
+    // 11. Длинные строки и все четыре экрана: вёрстка не должна ломать модель.
+    for screen in 0..=3 {
+        app.set_active_screen(screen);
+        assert_eq!(app.get_active_screen(), screen);
+    }
+    app.set_active_screen(0);
+    let long_notes = "Исправлен детект Яндекс Музыки и обложки.\n".repeat(40);
+    ui::apply_update_state(
+        &app,
+        &UpdateStatus::Available {
+            latest: "0.2.0".to_string(),
+            notes: long_notes.clone(),
+        },
+    );
+    assert_eq!(app.get_update_notes(), long_notes.as_str());
+    ui::apply_update_state(&app, &UpdateStatus::Idle);
+
+    let long_title = "Очень длинное название ".repeat(20);
+    let long_track = track_with(Platform::YouTube, false, &long_title, "", None);
+    ui::apply_now_playing(
+        &app,
+        &NowPlayingView::from_track(&long_track, Instant::now()),
+        Locale::Ru,
+    );
+    assert_eq!(app.get_track_title(), long_title.as_str());
+    assert!(app.get_track_is_video());
+
+    // 12. Модалка скрытия управляется флагами трека.
+    app.set_hide_modal_open(true);
+    assert!(app.get_hide_modal_open());
+    app.set_hide_modal_open(false);
+    assert!(!app.get_hide_modal_open());
 }
 
 #[test]

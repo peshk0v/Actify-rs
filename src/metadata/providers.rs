@@ -14,6 +14,37 @@ use crate::detect::normalize_metadata_text;
 use crate::metadata::html::{decode_percent, html_meta, soundcloud_publisher_artist, youtube_video_id};
 use crate::platform::Platform;
 
+/// Откуда взята обложка: для диагностики и логов.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ArtworkOrigin {
+    #[default]
+    None,
+    Yandex,
+    Apple,
+    YouTube,
+    SoundCloud,
+    OpenGraph,
+    Bing,
+    DevelopmentIcon,
+    Smtc,
+}
+
+impl ArtworkOrigin {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Yandex => "yandex-cover-uri",
+            Self::Apple => "apple-artwork",
+            Self::YouTube => "youtube-thumbnail",
+            Self::SoundCloud => "soundcloud-artwork",
+            Self::OpenGraph => "open-graph",
+            Self::Bing => "bing-images",
+            Self::DevelopmentIcon => "development-icon",
+            Self::Smtc => "smtc-thumbnail",
+        }
+    }
+}
+
 /// Разрешённые метаданные трека. `None` означает «источник ничего не дал».
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ResolvedMetadata {
@@ -22,6 +53,7 @@ pub struct ResolvedMetadata {
     pub album: Option<String>,
     pub artist: Option<String>,
     pub title: Option<String>,
+    pub art_origin: ArtworkOrigin,
 }
 
 impl ResolvedMetadata {
@@ -40,6 +72,7 @@ impl ResolvedMetadata {
         }
         if overlay.art.is_some() {
             self.art = overlay.art;
+            self.art_origin = overlay.art_origin;
         }
         if overlay.album.is_some() {
             self.album = overlay.album;
@@ -92,6 +125,10 @@ pub struct YandexTrack {
 }
 
 /// `coverUri` → публичный HTTPS-URL обложки 600×600.
+///
+/// Yandex API отдаёт `avatars.yandex.net/.../%%` (шаблон размера), иногда уже
+/// готовый `https://.../300x300` или URL без шаблона. Все три формы должны
+/// давать валидный HTTPS-адрес: иначе обложка пропадает на валидации.
 pub fn yandex_cover_url(uri: &str) -> Option<String> {
     let uri = uri.trim();
     if uri.is_empty() {
@@ -101,8 +138,24 @@ pub fn yandex_cover_url(uri: &str) -> Option<String> {
         .strip_prefix("https://")
         .or_else(|| uri.strip_prefix("http://"))
         .unwrap_or(uri)
-        .trim_start_matches("//");
-    Some(format!("https://{}", without_scheme.replace("%%", "600x600")))
+        .trim_start_matches("//")
+        .trim();
+    if without_scheme.is_empty() {
+        return None;
+    }
+    let sized = if without_scheme.contains("%%") {
+        without_scheme.replace("%%", "600x600")
+    } else if cover_size_pattern().is_match(without_scheme) {
+        without_scheme.to_string()
+    } else {
+        format!("{without_scheme}/600x600")
+    };
+    Some(format!("https://{sized}"))
+}
+
+fn cover_size_pattern() -> &'static Regex {
+    static PATTERN: OnceLock<Regex> = OnceLock::new();
+    PATTERN.get_or_init(|| Regex::new(r"(?i)\d+x\d+(?:\?.*)?$").expect("static cover size regex"))
 }
 
 /// Ссылка на трек/альбом в Яндекс Музыке.
@@ -166,9 +219,15 @@ pub fn parse_yandex_tracks(json: &str) -> Vec<YandexTrack> {
 /// Метаданные первого результата Яндекса.
 pub fn yandex_metadata(json: &str) -> Option<ResolvedMetadata> {
     let track = parse_yandex_tracks(json).into_iter().next()?;
+    let art = track.cover_uri.as_deref().and_then(yandex_cover_url);
     let metadata = ResolvedMetadata {
         url: yandex_track_url(&track),
-        art: track.cover_uri.as_deref().and_then(yandex_cover_url),
+        art_origin: if art.is_some() {
+            ArtworkOrigin::Yandex
+        } else {
+            ArtworkOrigin::None
+        },
+        art,
         album: track.album_title.clone(),
         artist: if track.artist.is_empty() {
             None
@@ -202,9 +261,15 @@ pub fn yandex_cross_candidates(
                 .album_id
                 .as_deref()
                 .map(|album| format!("https://music.yandex.ru/album/{album}"));
+            let art = track.cover_uri.as_deref().and_then(yandex_cover_url);
             let metadata = ResolvedMetadata {
                 url,
-                art: track.cover_uri.as_deref().and_then(yandex_cover_url),
+                art_origin: if art.is_some() {
+                    ArtworkOrigin::Yandex
+                } else {
+                    ArtworkOrigin::None
+                },
+                art,
                 album: track.album_title.clone(),
                 artist: if track.artist.is_empty() {
                     None
@@ -290,12 +355,18 @@ fn itunes_metadata(hit: &ItunesHit) -> ResolvedMetadata {
     } else {
         hit.track_view_url.clone()
     };
+    let art = hit
+        .artwork_url_100
+        .as_deref()
+        .and_then(normalize_apple_artwork_url);
     ResolvedMetadata {
         url,
-        art: hit
-            .artwork_url_100
-            .as_deref()
-            .and_then(normalize_apple_artwork_url),
+        art_origin: if art.is_some() {
+            ArtworkOrigin::Apple
+        } else {
+            ArtworkOrigin::None
+        },
+        art,
         album: hit.collection_name.clone(),
         artist: if hit.artist_name.is_empty() {
             None
@@ -349,6 +420,7 @@ pub fn parse_apple_web_search(html: &str) -> Option<ResolvedMetadata> {
         .map(|slug| decode_percent(slug.as_str()).replace('-', " "));
     Some(ResolvedMetadata {
         url: Some(url),
+        art_origin: ArtworkOrigin::Apple,
         art: Some(art),
         album,
         artist: None,
@@ -390,6 +462,7 @@ pub fn youtube_metadata(html: &str, platform: Platform) -> Option<ResolvedMetada
     Some(ResolvedMetadata {
         url: Some(format!("{base}{id}")),
         art: Some(format!("https://i.ytimg.com/vi/{id}/hqdefault.jpg")),
+        art_origin: ArtworkOrigin::YouTube,
         album: None,
         artist: None,
         title: None,
@@ -413,6 +486,11 @@ pub fn soundcloud_page_metadata(html: &str, source_url: &str) -> Option<Resolved
     }
     Some(ResolvedMetadata {
         url,
+        art_origin: if art.is_some() {
+            ArtworkOrigin::SoundCloud
+        } else {
+            ArtworkOrigin::None
+        },
         art,
         album: None,
         artist,
@@ -460,6 +538,11 @@ pub fn soundcloud_search_metadata(json: &str, title: &str, artist: &str) -> Opti
             .filter(|url| !url.trim().is_empty());
         let metadata = ResolvedMetadata {
             url: text(item.get("permalink_url")),
+            art_origin: if art.is_some() {
+                ArtworkOrigin::SoundCloud
+            } else {
+                ArtworkOrigin::None
+            },
             art,
             album,
             artist: artist_name,
@@ -483,6 +566,11 @@ pub fn video_metadata(html: &str, page_url: &str) -> Option<ResolvedMetadata> {
     }
     Some(ResolvedMetadata {
         url: Some(canonical),
+        art_origin: if art.is_some() {
+            ArtworkOrigin::OpenGraph
+        } else {
+            ArtworkOrigin::None
+        },
         art,
         album: None,
         artist: None,
@@ -582,6 +670,40 @@ mod tests {
         assert_eq!(metadata.artist.as_deref(), Some("madk1d, wwoowwoo"));
         assert!(yandex_metadata("{}").is_none());
         assert!(yandex_metadata("not json").is_none());
+    }
+
+    #[test]
+    fn yandex_cover_uri_variants_are_normalized() {
+        for (input, expected) in [
+            (
+                "avatars.yandex.net/get-music-content/1/%%",
+                "https://avatars.yandex.net/get-music-content/1/600x600",
+            ),
+            (
+                "//avatars.yandex.net/get-music-content/1/%%",
+                "https://avatars.yandex.net/get-music-content/1/600x600",
+            ),
+            (
+                "https://avatars.yandex.net/get-music-content/1/%%",
+                "https://avatars.yandex.net/get-music-content/1/600x600",
+            ),
+            (
+                "avatars.yandex.net/get-music-content/1/300x300",
+                "https://avatars.yandex.net/get-music-content/1/300x300",
+            ),
+            (
+                "avatars.yandex.net/get-music-content/1/cover",
+                "https://avatars.yandex.net/get-music-content/1/cover/600x600",
+            ),
+            (
+                "  avatars.yandex.net/get-music-content/1/%%  ",
+                "https://avatars.yandex.net/get-music-content/1/600x600",
+            ),
+        ] {
+            assert_eq!(yandex_cover_url(input).as_deref(), Some(expected), "{input}");
+        }
+        assert!(yandex_cover_url("").is_none());
+        assert!(yandex_cover_url("   ").is_none());
     }
 
     #[test]

@@ -80,16 +80,30 @@ impl Resolver {
         now: Instant,
         now_ms: u64,
     ) -> Decision {
-        let Some(track) = snapshot.primary.clone() else {
+        let Some(mut track) = snapshot.primary.clone() else {
             return self.handle_empty(now);
         };
         self.empty_since = None;
-        if self.current.as_ref().map(|current| current.session_key.as_str())
-            != Some(track.session_key.as_str())
-        {
+        let same_session = self
+            .current
+            .as_ref()
+            .is_some_and(|current| current.session_key == track.session_key);
+        if !same_session {
             self.detected_at_ms = now_ms;
             self.paused_since = None;
             debug!(stage = "track.changed", title = %track.title, platform = track.platform.key());
+        } else if let Some(current) = self.current.as_ref() {
+            // Метаданные (обложка, ссылка, альбом) приходят из отдельного
+            // резолвера и должны переживать обновления позиции.
+            if track.artwork_url.is_none() {
+                track.artwork_url = current.artwork_url.clone();
+            }
+            if track.source_url.is_none() {
+                track.source_url = current.source_url.clone();
+            }
+            if track.album.is_none() {
+                track.album = current.album.clone();
+            }
         }
         if track.paused {
             if self.paused_since.is_none() {
@@ -100,6 +114,25 @@ impl Resolver {
         }
         self.current = Some(track);
         self.evaluate(config, now)
+    }
+
+    /// Дополняет текущий трек результатом резолвера метаданных.
+    ///
+    /// Без этого обложка и провайдерная ссылка попадали только в UI, а Discord
+    /// публиковал `assets.large_image` из сырого SMTC-снимка (обычно `None`).
+    pub fn apply_enrichment(&mut self, artwork: Option<String>, url: Option<String>, album: Option<String>) {
+        let Some(track) = self.current.as_mut() else {
+            return;
+        };
+        if let Some(artwork) = artwork.filter(|value| !value.trim().is_empty()) {
+            track.artwork_url = Some(artwork);
+        }
+        if let Some(url) = url.filter(|value| !value.trim().is_empty()) {
+            track.source_url = Some(url);
+        }
+        if let Some(album) = album.filter(|value| !value.trim().is_empty()) {
+            track.album = Some(album);
+        }
     }
 
     pub fn on_tick(&mut self, config: &Config, now: Instant) -> Decision {
@@ -423,6 +456,63 @@ mod tests {
         assert_eq!(
             resolver.on_tick(&config, start + Duration::from_secs(90)),
             Decision::Publish
+        );
+    }
+
+    #[test]
+    fn enrichment_reaches_verdict_and_survives_position_updates() {
+        let config = Config::default();
+        let start = Instant::now();
+        let mut resolver = Resolver::new();
+        let mut item = track(Platform::Yandex, "Song", false, 200_000);
+        item.artwork_url = None;
+        item.source_url = None;
+        item.album = None;
+        let mut first_snapshot = snapshot(item.clone());
+        resolver.on_snapshot(&first_snapshot, &config, start, 1);
+        assert!(resolver.verdict(&config).expect("verdict").artwork.is_none());
+
+        resolver.apply_enrichment(
+            Some("https://avatars.yandex.net/get-music-content/1/600x600".to_string()),
+            Some("https://music.yandex.ru/album/1/track/2".to_string()),
+            Some("ДИНАСТИЯ".to_string()),
+        );
+        let verdict = resolver.verdict(&config).expect("verdict");
+        assert_eq!(
+            verdict.artwork.as_deref(),
+            Some("https://avatars.yandex.net/get-music-content/1/600x600")
+        );
+        assert_eq!(
+            verdict.url.as_deref(),
+            Some("https://music.yandex.ru/album/1/track/2")
+        );
+        assert_eq!(verdict.track.album.as_deref(), Some("ДИНАСТИЯ"));
+
+        // Следующий снимок с той же сессией приходит без обложки — она должна
+        // сохраниться, иначе Discord мигает `large_image`.
+        item.position_ms = 5_000;
+        first_snapshot = snapshot(item);
+        resolver.on_snapshot(&first_snapshot, &config, start + Duration::from_secs(1), 2);
+        let verdict = resolver.verdict(&config).expect("verdict");
+        assert_eq!(
+            verdict.artwork.as_deref(),
+            Some("https://avatars.yandex.net/get-music-content/1/600x600")
+        );
+        assert_eq!(verdict.track.album.as_deref(), Some("ДИНАСТИЯ"));
+    }
+
+    #[test]
+    fn local_smtc_artwork_is_not_published_to_discord() {
+        let config = Config::default();
+        let mut resolver = Resolver::new();
+        let mut item = track(Platform::Yandex, "Song", false, 200_000);
+        item.artwork_url = Some("file:///C:/Temp/Actify-rs-media/smtc-1.img".to_string());
+        item.source_url = None;
+        resolver.on_snapshot(&snapshot(item), &config, Instant::now(), 1);
+        let verdict = resolver.verdict(&config).expect("verdict");
+        assert!(
+            verdict.artwork.is_none(),
+            "loopback/file art must not reach Discord"
         );
     }
 

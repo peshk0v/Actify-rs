@@ -14,12 +14,23 @@
 //! РњСѓР·С‹РєР°`, `РЎР±РµСЂ Р—РІСѓРє`). Здесь используются корректные литералы, а
 //! тесты [`tests`](self) фиксируют это поведение.
 
+use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use regex::Regex;
 use url::Url;
 
 use crate::platform::{Platform, is_browser_source};
+
+/// `source + " " + windowTitle` без аллокации, когда заголовка нет
+/// (типичный случай SMTC-поллинга).
+fn text_value<'a>(source: &'a str, window_title: &'a str) -> Cow<'a, str> {
+    if window_title.trim().is_empty() {
+        Cow::Borrowed(source)
+    } else {
+        Cow::Owned(format!("{source} {window_title}"))
+    }
+}
 
 fn url_pattern() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
@@ -178,139 +189,254 @@ pub fn platform_from_page_url(value: &str) -> Option<Platform> {
     platform_from_host(&host)
 }
 
-/// Определяет платформу по AUMID/процессу.
-pub fn platform_from_aumid(source: &str) -> Option<Platform> {
-    let value = source.to_lowercase();
-    if value.contains("applemusic") || value.contains("apple.music") {
-        return Some(Platform::Apple);
+/// Правила AUMID/процесса desktop-плееров.
+///
+/// Яндекс обрабатывается отдельно: его маркеры шире (`yandex.desktop.music`),
+/// а голый `yandex` в браузерных маркерах запрещён.
+const AUMID_RULES: [(&[&str], Platform); 8] = [
+    (&["applemusic", "apple.music", "apple music"], Platform::Apple),
+    (&["spotify"], Platform::Spotify),
+    (&["soundcloud"], Platform::SoundCloud),
+    (
+        &["youtube.music", "youtubemusic", "youtube music"],
+        Platform::YouTubeMusic,
+    ),
+    (&["amazonmusic", "amazon music"], Platform::AmazonMusic),
+    (&["deezer"], Platform::Deezer),
+    (&["tidal"], Platform::Tidal),
+    (&["zvuk", "sber zvuk"], Platform::SberZvuk),
+];
+
+/// Совпавший AUMID-маркер и платформа.
+fn aumid_match(value: &str) -> Option<(&'static str, Platform)> {
+    // Маркеры AUMID/процессов — ASCII, поэтому Unicode-нормализация не нужна.
+    let value = value.to_ascii_lowercase();
+    if let Some(marker) = crate::platform::YANDEX_MUSIC_MARKERS
+        .iter()
+        .find(|marker| value.contains(**marker))
+    {
+        return Some((marker, Platform::Yandex));
     }
-    if value.contains("yandexmusic") || value.contains("yandex.music") {
-        return Some(Platform::Yandex);
-    }
-    if value.contains("spotify") {
-        return Some(Platform::Spotify);
-    }
-    if value.contains("soundcloud") {
-        return Some(Platform::SoundCloud);
-    }
-    if value.contains("youtube.music") || value.contains("youtubemusic") {
-        return Some(Platform::YouTubeMusic);
-    }
-    if value.contains("amazonmusic") {
-        return Some(Platform::AmazonMusic);
-    }
-    if value.contains("deezer") {
-        return Some(Platform::Deezer);
-    }
-    if value.contains("tidal") {
-        return Some(Platform::Tidal);
-    }
-    if value.contains("zvuk") {
-        return Some(Platform::SberZvuk);
+    for (markers, platform) in AUMID_RULES {
+        if let Some(marker) = markers.iter().find(|marker| value.contains(**marker)) {
+            return Some((marker, platform));
+        }
     }
     None
 }
 
+/// Определяет платформу по AUMID/процессу.
+pub fn platform_from_aumid(source: &str) -> Option<Platform> {
+    aumid_match(source).map(|(_, platform)| platform)
+}
+
 /// Текстовые маркеры (без URL и AUMID). Порядок повторяет legacy.
 pub fn platform_from_text(value: &str) -> Option<Platform> {
+    platform_from_text_traced(value).map(|(platform, _)| platform)
+}
+
+/// То же, что [`platform_from_text`], но возвращает сработавший маркер —
+/// для диагностики `/diagnostics` и логов.
+pub fn platform_from_text_traced(value: &str) -> Option<(Platform, &'static str)> {
     let value = value.to_lowercase();
-    if value.contains("music.yandex") || value.contains("yandex music") || value.contains("яндекс музыка")
-    {
-        return Some(Platform::Yandex);
+    let contains = |marker: &str| value.contains(marker);
+    let word = |marker: &'static str| word_pattern(marker).is_match(&value).then_some(marker);
+    let first = |markers: &[&'static str]| markers.iter().copied().find(|marker| contains(marker));
+
+    if let Some(marker) = first(&["music.yandex", "yandex music", "яндекс музыка"]) {
+        return Some((Platform::Yandex, marker));
     }
-    if value.contains("music.apple") || value.contains("apple music") || value.contains("applemusic") {
-        return Some(Platform::Apple);
+    if let Some(marker) = first(&["music.apple", "apple music", "applemusic"]) {
+        return Some((Platform::Apple, marker));
     }
-    if value.contains("soundcloud.com") || word_pattern("soundcloud").is_match(&value) {
-        return Some(Platform::SoundCloud);
+    if let Some(marker) = first(&["soundcloud.com"]).or_else(|| word("soundcloud")) {
+        return Some((Platform::SoundCloud, marker));
     }
-    if value.contains("open.spotify") || word_pattern("spotify").is_match(&value) {
-        return Some(Platform::Spotify);
+    if let Some(marker) = first(&["open.spotify"]).or_else(|| word("spotify")) {
+        return Some((Platform::Spotify, marker));
     }
-    if value.contains("music.youtube") || value.contains("youtube music") || value.contains("ytmusic") {
-        return Some(Platform::YouTubeMusic);
+    if let Some(marker) = first(&["music.youtube", "youtube music", "ytmusic"]) {
+        return Some((Platform::YouTubeMusic, marker));
     }
-    if value.contains("vkvideo")
-        || value.contains("vk video")
-        || value.contains("vk видео")
-        || value.contains("vk.com/video")
-    {
-        return Some(Platform::VkVideo);
+    if let Some(marker) = first(&["vkvideo", "vk video", "vk видео", "vk.com/video"]) {
+        return Some((Platform::VkVideo, marker));
     }
-    if value.contains("vk музыка") || value.contains("vk.com/music") || value.contains("vk.com/audio") {
-        return Some(Platform::VkMusic);
+    if let Some(marker) = first(&["vk музыка", "vk.com/music", "vk.com/audio"]) {
+        return Some((Platform::VkMusic, marker));
     }
-    if value.contains("music.amazon") || value.contains("amazon music") {
-        return Some(Platform::AmazonMusic);
+    if let Some(marker) = first(&["music.amazon", "amazon music"]) {
+        return Some((Platform::AmazonMusic, marker));
     }
-    if word_pattern("deezer").is_match(&value) {
-        return Some(Platform::Deezer);
+    if let Some(marker) = word("deezer") {
+        return Some((Platform::Deezer, marker));
     }
-    if word_pattern("tidal").is_match(&value) {
-        return Some(Platform::Tidal);
+    if let Some(marker) = word("tidal") {
+        return Some((Platform::Tidal, marker));
     }
-    if value.contains("zvuk") || value.contains("сбер звук") || value.contains("sber zvuk") {
-        return Some(Platform::SberZvuk);
+    if let Some(marker) = first(&["zvuk", "сбер звук", "sber zvuk"]) {
+        return Some((Platform::SberZvuk, marker));
     }
-    if value.contains("twitch.tv") || word_pattern("twitch").is_match(&value) {
-        return Some(Platform::Twitch);
+    if let Some(marker) = first(&["twitch.tv"]).or_else(|| word("twitch")) {
+        return Some((Platform::Twitch, marker));
     }
-    if value.contains("kick.com")
-        || value.contains("kick streaming")
-        || value.contains(" - kick")
-        || value.contains("on kick")
-        || value.contains("watch live on kick")
-    {
-        return Some(Platform::Kick);
+    if let Some(marker) = first(&[
+        "kick.com",
+        "kick streaming",
+        " - kick",
+        "on kick",
+        "watch live on kick",
+    ]) {
+        return Some((Platform::Kick, marker));
     }
-    if value.contains("rutube.ru") || word_pattern("rutube").is_match(&value) {
-        return Some(Platform::Rutube);
+    if let Some(marker) = first(&["rutube.ru"]).or_else(|| word("rutube")) {
+        return Some((Platform::Rutube, marker));
     }
-    if value.contains("disneyplus.com") || value.contains("disney+") {
-        return Some(Platform::DisneyPlus);
+    if let Some(marker) = first(&["disneyplus.com", "disney+"]) {
+        return Some((Platform::DisneyPlus, marker));
     }
-    if value.contains("netflix.com") || word_pattern("netflix").is_match(&value) {
-        return Some(Platform::Netflix);
+    if let Some(marker) = first(&["netflix.com"]).or_else(|| word("netflix")) {
+        return Some((Platform::Netflix, marker));
     }
-    if value.contains("kinopoisk.ru")
-        || value.contains("кинопоиск")
-        || word_pattern("kinopoisk").is_match(&value)
-    {
-        return Some(Platform::Kinopoisk);
+    if let Some(marker) = first(&["kinopoisk.ru", "кинопоиск"]).or_else(|| word("kinopoisk")) {
+        return Some((Platform::Kinopoisk, marker));
     }
-    if value.contains("youtube.com") || value.contains("youtube") {
-        return Some(Platform::YouTube);
+    if let Some(marker) = first(&["youtube.com", "youtube"]) {
+        return Some((Platform::YouTube, marker));
     }
     None
+}
+
+/// Как классифицирован источник: desktop-плеер, браузер или неизвестно.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceKind {
+    Desktop,
+    Browser,
+    Unknown,
+}
+
+impl SourceKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::Browser => "browser",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+/// На каком шаге [`platform_from_source`] принял решение.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DetectionStep {
+    Aumid,
+    PageUrl,
+    GenericUrlBrowser,
+    TextMarker,
+    BrowserFallback,
+    Unsupported,
+}
+
+impl DetectionStep {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Aumid => "aumid",
+            Self::PageUrl => "page-url",
+            Self::GenericUrlBrowser => "generic-url-browser",
+            Self::TextMarker => "text-marker",
+            Self::BrowserFallback => "browser-fallback",
+            Self::Unsupported => "unsupported",
+        }
+    }
+}
+
+/// Полная трасса классификации источника.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Detection {
+    pub platform: Option<Platform>,
+    pub step: DetectionStep,
+    pub source_kind: SourceKind,
+    pub url_host: Option<String>,
+    pub matched_marker: Option<String>,
+}
+
+impl Detection {
+    pub fn platform_label(&self) -> &'static str {
+        self.platform.map(Platform::key).unwrap_or("unsupported")
+    }
+}
+
+/// Источник как desktop-плеер, браузер или неизвестное приложение.
+pub fn source_kind(source: &str) -> SourceKind {
+    if platform_from_aumid(source).is_some() {
+        SourceKind::Desktop
+    } else if crate::platform::is_browser_source(source) {
+        SourceKind::Browser
+    } else {
+        SourceKind::Unknown
+    }
+}
+
+/// Полный конвейер `PlatformFromSource` с трассировкой.
+///
+/// Порядок: AUMID desktop-плеера → URL страницы → текстовые маркеры →
+/// браузерный fallback. AUMID проверяется первым, потому что окно на переднем
+/// плане (и его URL) может принадлежать другому приложению.
+pub fn detect_platform(source: &str, window_title: &str) -> Detection {
+    let source_kind = source_kind(source);
+    let page_url = extract_url(window_title);
+    let url_host = page_url.as_deref().and_then(url_host);
+    let detection = |platform, step, matched_marker| Detection {
+        platform,
+        step,
+        source_kind,
+        url_host: url_host.clone(),
+        matched_marker,
+    };
+
+    // Desktop players are identified from their own AUMID/process first: the
+    // foreground window may belong to a completely different browser tab, and
+    // an unrelated URL in that title must not relabel the player as a browser.
+    if let Some((marker, platform)) = aumid_match(source) {
+        return detection(Some(platform), DetectionStep::Aumid, Some(marker.to_string()));
+    }
+    // A real URL on a supported host is authoritative for browser sessions.
+    if let Some(platform) = page_url.as_deref().and_then(platform_from_page_url) {
+        return detection(
+            Some(platform),
+            DetectionStep::PageUrl,
+            Some("url-host".to_string()),
+        );
+    }
+    // A real URL on an unsupported host is still a browser, even if the page
+    // title happens to contain another provider's marketing text.
+    if page_url.is_some() && source_kind == SourceKind::Browser {
+        return detection(
+            Some(Platform::Browser),
+            DetectionStep::GenericUrlBrowser,
+            Some("unsupported-url-host".to_string()),
+        );
+    }
+    if let Some((platform, marker)) = platform_from_text_traced(&text_value(source, window_title)) {
+        return detection(
+            Some(platform),
+            DetectionStep::TextMarker,
+            Some(marker.to_string()),
+        );
+    }
+    if source_kind == SourceKind::Browser {
+        return detection(
+            Some(Platform::Browser),
+            DetectionStep::BrowserFallback,
+            Some("browser-process".to_string()),
+        );
+    }
+    detection(None, DetectionStep::Unsupported, None)
 }
 
 /// Полный конвейер `PlatformFromSource`.
 ///
 /// `None` соответствует legacy-«Медиаплееру»: такие треки не публикуются.
 pub fn platform_from_source(source: &str, window_title: &str) -> Option<Platform> {
-    let source_value = source.to_lowercase();
-    let combined = format!("{source} {window_title}").to_lowercase();
-    let page_url = extract_url(window_title);
-    if let Some(platform) = page_url.as_deref().and_then(platform_from_page_url) {
-        return Some(platform);
-    }
-    // A real URL on an unsupported host is still a browser, even if the page
-    // title happens to contain another provider's marketing text.
-    if page_url.is_some() && is_browser_source(&source_value) {
-        return Some(Platform::Browser);
-    }
-    // Desktop players are identified from their own AUMID/process first: the
-    // foreground window may belong to a completely different browser tab.
-    if let Some(platform) = platform_from_aumid(source) {
-        return Some(platform);
-    }
-    if let Some(platform) = platform_from_text(&combined) {
-        return Some(platform);
-    }
-    if is_browser_source(&source_value) {
-        return Some(Platform::Browser);
-    }
-    None
+    detect_platform(source, window_title).platform
 }
 
 /// Нормализация значения омнибокса (`NormalizeBrowserUrl`).
@@ -505,6 +631,100 @@ mod tests {
         for (source, expected) in cases {
             assert_eq!(platform_from_source(source, ""), Some(expected), "{source}");
         }
+    }
+
+    #[test]
+    fn yandex_music_desktop_aumid_variants_are_yandex_music() {
+        // Реальные варианты AUMID/процесса Яндекс Музыки для Windows.
+        for source in [
+            "YandexMusic",
+            "YandexMusic.exe",
+            "Yandex.Music",
+            "Yandex Music",
+            "ru.yandex.desktop.music",
+            "ru.yandex.desktop.music_1!App",
+            "YandexDesktopMusic",
+            "music.yandex.desktop",
+        ] {
+            let detection = detect_platform(source, "");
+            assert_eq!(
+                detection.platform,
+                Some(Platform::Yandex),
+                "{source} must be Yandex Music, got {:?}",
+                detection.platform
+            );
+            assert_eq!(detection.step, DetectionStep::Aumid, "{source}");
+            assert_eq!(detection.source_kind, SourceKind::Desktop, "{source}");
+            assert_eq!(platform_from_source(source, ""), Some(Platform::Yandex));
+        }
+    }
+
+    #[test]
+    fn yandex_music_desktop_wins_over_foreground_url_and_browser_markers() {
+        // Окно на переднем плане может содержать чужой URL — desktop-плеер
+        // всё равно должен остаться Яндекс Музыкой, а не «Браузером».
+        for title in [
+            "https://example.com/unrelated",
+            "https://github.com/DarkPlayOff/YandexMusicExtMod",
+            "Kinopoisk - похожи",
+        ] {
+            let detection = detect_platform("Yandex Music", title);
+            assert_eq!(
+                detection.platform,
+                Some(Platform::Yandex),
+                "title={title} trace={detection:?}"
+            );
+            assert_eq!(detection.step, DetectionStep::Aumid);
+            assert_ne!(detection.platform, Some(Platform::Browser));
+        }
+    }
+
+    #[test]
+    fn yandex_browser_stays_a_browser() {
+        for source in [
+            "YandexBrowser",
+            "Yandex\\YandexBrowser\\Application\\browser.exe",
+            "Yandex Browser",
+            "chrome.exe",
+            "msedge.exe",
+            "firefox.exe",
+        ] {
+            let detection = detect_platform(source, "https://example.com/page");
+            assert_eq!(
+                detection.platform,
+                Some(Platform::Browser),
+                "{source} trace={detection:?}"
+            );
+            assert_eq!(detection.source_kind, SourceKind::Browser, "{source}");
+        }
+    }
+
+    #[test]
+    fn detection_trace_explains_each_step() {
+        let aumid = detect_platform("YandexMusic", "");
+        assert_eq!(aumid.step, DetectionStep::Aumid);
+        assert_eq!(aumid.matched_marker.as_deref(), Some("yandexmusic"));
+        assert_eq!(aumid.platform_label(), "yandex");
+
+        let url = detect_platform("chrome.exe", "https://music.yandex.ru/album/1");
+        assert_eq!(url.step, DetectionStep::PageUrl);
+        assert_eq!(url.url_host.as_deref(), Some("music.yandex.ru"));
+
+        let generic = detect_platform("chrome.exe", "https://example.com/x");
+        assert_eq!(generic.step, DetectionStep::GenericUrlBrowser);
+        assert_eq!(generic.platform, Some(Platform::Browser));
+
+        let text = detect_platform("chrome.exe", "ДИНАСТИЯ — Яндекс Музыка");
+        assert_eq!(text.step, DetectionStep::TextMarker);
+        assert_eq!(text.matched_marker.as_deref(), Some("яндекс музыка"));
+
+        let fallback = detect_platform("firefox.exe", "New Tab");
+        assert_eq!(fallback.step, DetectionStep::BrowserFallback);
+
+        let unsupported = detect_platform("vlc.exe", "file.mkv");
+        assert_eq!(unsupported.step, DetectionStep::Unsupported);
+        assert_eq!(unsupported.platform, None);
+        assert_eq!(unsupported.source_kind, SourceKind::Unknown);
     }
 
     #[test]
