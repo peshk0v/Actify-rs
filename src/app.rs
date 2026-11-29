@@ -18,6 +18,7 @@ use crate::latest::{Latest, Waited};
 use crate::metadata::MetadataResolver;
 use crate::model::{MediaSnapshot, Track, now_unix_ms};
 use crate::paths::AppPaths;
+use crate::presence::ipc::DEFAULT_PIPE_PREFIX;
 use crate::presence::{Outcome, PresenceManager, default_connector};
 use crate::resolver::{Decision, Resolver};
 use crate::ui::command::CommandEvent;
@@ -126,7 +127,7 @@ pub fn run(context: CoreContext) -> Result<(), String> {
     let mut current: Option<CurrentView> = None;
     let mut last_status = Instant::now() - DISCORD_STATUS_INTERVAL;
     let mut running = true;
-    service.publish(Event::DiscordConnected(false));
+    service.publish(Event::Discord(ui::DiscordState::default()));
     info!(stage = "app.started", version = APP_VERSION, path = %loaded.path.display());
 
     while running {
@@ -177,7 +178,14 @@ pub fn run(context: CoreContext) -> Result<(), String> {
 
         if now.duration_since(last_status) >= DISCORD_STATUS_INTERVAL {
             last_status = now;
-            service.publish(Event::DiscordConnected(runtime.presence.is_connected()));
+            // Окну важно знать, запущен ли Discord, а не только открыт ли уже IPC-канал.
+            let state = ui::DiscordState {
+                available: runtime.presence.discord_available(now, || {
+                    crate::presence::available_pipe(DEFAULT_PIPE_PREFIX).is_some()
+                }),
+                publishing: runtime.presence.is_connected(),
+            };
+            service.publish(Event::Discord(state));
         }
     }
 

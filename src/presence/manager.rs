@@ -6,6 +6,9 @@ use tracing::{debug, info, warn};
 use crate::consts::{DISCORD_RECONNECT_INTERVAL, RATE_LIMIT_WINDOW};
 use crate::model::Track;
 
+/// Интервал проверки наличия pipe Discord, пока активность не публикуется.
+const DISCORD_PROBE_INTERVAL: Duration = Duration::from_secs(2);
+
 use super::ipc::{DiscordIpc, IpcError, IpcEvent};
 use super::payload::{self, ButtonPolicy, PresenceInput};
 use super::rate_limit::RateLimiter;
@@ -90,6 +93,8 @@ pub struct PresenceManager {
     retry_attempt: usize,
     next_attempt_at: Option<Instant>,
     checked_at: Option<Instant>,
+    probed_at: Option<Instant>,
+    pipe_present: bool,
     discord_missing: bool,
     status: DiscordStatus,
     rate: RateLimiter,
@@ -113,6 +118,8 @@ impl PresenceManager {
             retry_attempt: 0,
             next_attempt_at: None,
             checked_at: None,
+            probed_at: None,
+            pipe_present: false,
             discord_missing: false,
             status: DiscordStatus::default(),
             rate: RateLimiter::new(),
@@ -151,6 +158,25 @@ impl PresenceManager {
 
     pub fn next_retry_in(&self, now: Instant) -> Option<Duration> {
         self.next_attempt_at.map(|at| at.saturating_duration_since(now))
+    }
+
+    /// Запущен ли Discord: проверяет наличие pipe, даже когда активность не публикуется.
+    ///
+    /// `is_connected` отвечает «есть ли открытое соединение», а окну нужно знать
+    /// просто «есть ли Discord рядом» — иначе при пустом плеере статус вечно
+    /// висит в «Discord недоступен».
+    pub fn discord_available(&mut self, now: Instant, probe: impl Fn() -> bool) -> bool {
+        if self.is_connected() {
+            return true;
+        }
+        if let Some(probed) = self.probed_at
+            && now.duration_since(probed) < DISCORD_PROBE_INTERVAL
+        {
+            return self.pipe_present;
+        }
+        self.probed_at = Some(now);
+        self.pipe_present = probe();
+        self.pipe_present
     }
 
     fn mark_disconnected(&mut self, reason: &str) {
@@ -553,6 +579,35 @@ mod tests {
         assert!(manager.signature().is_empty());
         let repeated = manager.clear(now + Duration::from_secs(2), "platform_disabled");
         assert_eq!(repeated.reason, "noop");
+    }
+
+    #[test]
+    fn discord_available_probes_the_pipe_and_throttles_checks() {
+        let connector = connector_with(Arc::new(Mutex::new(Vec::new())), |_| Err(IpcError::NotRunning));
+        let mut manager = PresenceManager::new(connector);
+        let start = Instant::now();
+        let calls = Arc::new(Mutex::new(0usize));
+        let counter = Arc::clone(&calls);
+        let probe = move |found: bool| {
+            *counter.lock().expect("lock") += 1;
+            found
+        };
+        assert!(!manager.discord_available(start, || probe(false)));
+        // В пределах интервала повторного опроса нет, но ответ берётся из кэша.
+        assert!(!manager.discord_available(start + Duration::from_millis(500), || probe(true)));
+        assert_eq!(*calls.lock().expect("lock"), 1);
+        assert!(manager.discord_available(start + DISCORD_PROBE_INTERVAL, || probe(true)));
+        assert_eq!(*calls.lock().expect("lock"), 2);
+    }
+
+    #[test]
+    fn connected_presence_is_available_without_probing() {
+        let (connector, _) = ok_connector();
+        let mut manager = PresenceManager::new(connector);
+        let track = track(Platform::Browser, false, 120_000);
+        manager.publish(&track, PublishOptions::default(), Instant::now(), 0);
+        assert!(manager.is_connected());
+        assert!(manager.discord_available(Instant::now(), || panic!("pipe проверять не нужно")));
     }
 
     #[test]

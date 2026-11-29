@@ -57,7 +57,7 @@ pub fn run(
     });
 
     dispatch::install(&app, config.clone(), locale, sender);
-    ui::bootstrap(&app, &config, locale, dispatch::discord_connected());
+    ui::bootstrap(&app, &config, locale, dispatch::discord_state());
 
     let close_app = app.clone_strong();
     let close_state = Arc::clone(&state);

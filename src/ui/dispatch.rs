@@ -16,7 +16,7 @@ struct Inner {
     config: Mutex<Config>,
     locale: Mutex<Locale>,
     current: Mutex<Option<ui::NowPlayingView>>,
-    discord: Mutex<bool>,
+    discord: Mutex<ui::DiscordState>,
     toast_seq: Mutex<u64>,
 }
 
@@ -39,7 +39,7 @@ pub fn install(app: &App, config: Config, locale: Locale, sender: Sender<Command
         config: Mutex::new(config),
         locale: Mutex::new(locale),
         current: Mutex::new(None),
-        discord: Mutex::new(false),
+        discord: Mutex::new(ui::DiscordState::default()),
         toast_seq: Mutex::new(0),
     });
     UI.with(|slot| {
@@ -101,10 +101,10 @@ pub fn current_platform() -> Option<Platform> {
     current_track().map(|view| view.platform)
 }
 
-pub fn discord_connected() -> bool {
+pub fn discord_state() -> ui::DiscordState {
     inner()
         .and_then(|inner| inner.discord.lock().ok().map(|guard| *guard))
-        .unwrap_or(false)
+        .unwrap_or_default()
 }
 
 fn push_on_loop(work: impl FnOnce() + Send + 'static) {
@@ -147,11 +147,11 @@ fn apply(event: Event) {
                 *guard = Some(*view);
             }
         }
-        Event::DiscordConnected(connected) => {
+        Event::Discord(state) => {
             if let Ok(mut guard) = inner.discord.lock() {
-                *guard = connected;
+                *guard = state;
             }
-            ui::apply_discord(app, connected, locale);
+            ui::apply_discord(app, state, locale);
         }
         Event::ConfigChanged(next) => {
             if let Ok(mut guard) = inner.config.lock() {
@@ -160,8 +160,8 @@ fn apply(event: Event) {
             ui::apply_config(app, &next, locale);
             let current = inner.current.lock().ok().and_then(|guard| guard.clone());
             ui::apply_platforms(app, &next, current.as_ref(), locale);
-            let connected = inner.discord.lock().map(|guard| *guard).unwrap_or(false);
-            ui::apply_discord(app, connected, locale);
+            let discord = inner.discord.lock().map(|guard| *guard).unwrap_or_default();
+            ui::apply_discord(app, discord, locale);
         }
         Event::Toast(message) => show_toast(&inner, message),
         Event::UpdateState(status) => ui::apply_update_state(app, &status),
@@ -246,12 +246,15 @@ mod tests {
     #[test]
     fn accessors_before_install_are_safe() {
         assert!(current_track().is_none());
-        assert!(!discord_connected());
+        assert!(!discord_state().available);
         assert_eq!(locale(), Locale::Ru);
         assert!(config().show_listen_button);
         assert!(toast_text().is_empty());
         send(CommandEvent::Shutdown);
-        deliver(Event::DiscordConnected(true));
+        deliver(Event::Discord(ui::DiscordState {
+            available: true,
+            publishing: false,
+        }));
     }
 
     #[test]

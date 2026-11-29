@@ -397,9 +397,14 @@ component PlatformRowView inherits Rectangle {
     hover := TouchArea { }
 
     HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 100%;
         padding-left: 10px;
         padding-right: 10px;
         spacing: 10px;
+        cross-axis-alignment: center;
 
         TouchArea {
             width: 38px;

@@ -108,11 +108,18 @@ pub enum UpdateStatus {
     Unavailable,
 }
 
+/// Состояние Discord для сайдбара: запущен ли он и публикуется ли активность.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DiscordState {
+    pub available: bool,
+    pub publishing: bool,
+}
+
 /// События рабочего потока для UI.
 #[derive(Debug, Clone)]
 pub enum Event {
     NowPlaying(Box<NowPlayingView>),
-    DiscordConnected(bool),
+    Discord(DiscordState),
     ConfigChanged(Box<Config>),
     Toast(String),
     UpdateState(Box<UpdateStatus>),
@@ -571,11 +578,11 @@ pub fn apply_now_playing(ui: &App, view: &NowPlayingView, locale: Locale) {
 }
 
 /// Обновляет статус Discord в сайдбаре.
-pub fn apply_discord(ui: &App, connected: bool, locale: Locale) {
+pub fn apply_discord(ui: &App, state: DiscordState, locale: Locale) {
     let text = strings(locale);
-    ui.set_discord_connected(connected);
+    ui.set_discord_connected(state.available);
     ui.set_discord_title(
-        if connected {
+        if state.available {
             text.discord_connected
         } else {
             text.discord_unavailable
@@ -583,7 +590,7 @@ pub fn apply_discord(ui: &App, connected: bool, locale: Locale) {
         .into(),
     );
     ui.set_discord_hint(
-        if connected {
+        if state.publishing {
             text.presence_active
         } else {
             text.waiting_discord
@@ -591,7 +598,6 @@ pub fn apply_discord(ui: &App, connected: bool, locale: Locale) {
         .into(),
     );
 }
-
 /// Модалка обновлений: 0 — ошибка/недоступно, 1 — доступна версия, 2 — актуально.
 pub fn apply_update_state(ui: &App, status: &UpdateStatus) {
     match status {
@@ -676,12 +682,12 @@ pub fn normalize_domain(value: &str) -> Option<String> {
 }
 
 /// Полный старт UI: строки, тема, конфиг, платформы, статус Discord.
-pub fn bootstrap(ui: &App, config: &Config, locale: Locale, connected: bool) {
+pub fn bootstrap(ui: &App, config: &Config, locale: Locale, discord: DiscordState) {
     apply_strings(ui, locale);
     apply_theme(ui);
     apply_config(ui, config, locale);
     apply_platforms(ui, config, None, locale);
-    apply_discord(ui, connected, locale);
+    apply_discord(ui, discord, locale);
     apply_update_state(ui, &UpdateStatus::Idle);
     ui.set_app_version(version_label().into());
     ui.set_update_version(APP_VERSION.into());
