@@ -1400,7 +1400,7 @@ panic = "abort"
 3. Updater: GitHub API, stable/beta, semver, assets, checksum, helper.
 4. NSIS-установщик с 4 опциями, per-user, uninstall.
 5. Portable ZIP.
-6. GitHub Actions: build, test, clippy, package, release по тегу `v*`.
+6. GitHub Actions **`.github/workflows/release.yml`**: ручной запуск через `workflow_dispatch` с полем «версия», сборка установщика и portable, автосоздание GitHub Release (см. §8.7 «Сценарий ручного релиза»).
 7. Подпись (если есть сертификат).
 8. Документация: `docs/BUILD.md`, `docs/RELEASE.md`, `docs/PRIVACY.md` (если нужно).
 
@@ -1410,6 +1410,7 @@ panic = "abort"
 - Автозапуск в трее.
 - Обновление с предыдущей версии (stable → beta и обратно).
 - Блоклист домена реально скрывает активность.
+- Вручную запускаемый GitHub Actions принимает версию из поля и публикует Release с артефактами Setup.exe и portable.zip в `peshk0v/Actify-rs`.
 - Коммит: `feat(system): add blocklists, autostart, updater and installers`.
 
 ### Этап 5 — стабилизация и производительность

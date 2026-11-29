@@ -24,27 +24,6 @@
 
 Actify publishes music, video, and livestream activity to Discord Rich Presence. It detects media from desktop players and browsers, then shows the title, artist or channel, album, artwork, playback progress, and a Listen/Watch link in Discord.
 
-## Native UI (Stage 3)
-
-- A single Rust binary: the window is rendered by **Slint 1.19** with the software renderer, so there is no Electron, Node.js, WebView2 or .NET at runtime.
-- Fixed window 774x472 with a custom 46 px title bar and a 176 px sidebar: **Now playing**, **Platforms**, **Settings** and **About**.
-- **Now playing**: 168x168 artwork, media type, title/artist/album, playback progress, platform row, "Hide this activity" and a two-variant Discord Rich Presence preview.
-- **Platforms**: 5 groups and 31 rows with toggles, brand icons and home links.
-- **Settings**: updates, RU/EN language, tray, Windows autostart, start-in-tray, Discord buttons and a website blocklist.
-- **About**: Actify-rs by peshk0v, original Actify by goshkow (MIT), repository and license links.
-- Tray icon with "Открыть Actify-rs" / "Выйти", 250 ms click throttle, closing the window keeps the app running in the tray.
-- UI and core talk through an mpsc command channel and `slint::invoke_from_event_loop`; networking (Discord IPC, metadata, artwork, updates) never runs on the UI thread.
-- Inter is bundled (`assets/fonts`, SIL OFL), so text does not depend on Google Fonts or the system font list.
-
-Build and checks:
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --all-targets --all-features -- -D warnings
-cargo test --all
-cargo build --release
-```
-
 ## License
 
 Distributed under the [MIT License](LICENSE).
